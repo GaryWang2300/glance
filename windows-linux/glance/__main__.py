@@ -4,6 +4,7 @@ import queue
 import sys
 import threading
 import tkinter as tk
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from . import claude
@@ -30,6 +31,7 @@ class Glance:
         self.audio, self.work = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
 
         self.root = tk.Tk(className="Glance")
+        self.root.report_callback_exception = log_error
         prepare(self.root)
         buttons = Buttons(self)
         self.chat = Chat(self.settings, self.make_session, self.changed, self.point)
@@ -45,7 +47,14 @@ class Glance:
         self.window_ui.changed()
         self.poll()
         self.watch()
+        self.report()
         self.root.mainloop()
+
+    def report(self):  # TEMPORARY
+        if self.button:
+            for n, w in (("button", self.button.w), ("side", self.box.sides[0]), ("chat", self.root)):
+                log(f"DEBUG {n} mapped={w.winfo_ismapped()} real={w.winfo_rootx()},{w.winfo_rooty()} asked={w.wm_geometry()} last={self.last_window}")
+        self.root.after(1000, self.report)
 
     def poll(self):
         try:
@@ -279,6 +288,12 @@ class Glance:
             self.open(typing=False)
 
 
+def log_error(kind, error, trace, *_):
+    """Only the kind of error and where it was, because its words could hold something private."""
+    where = [f"{os.path.basename(f.filename)}:{f.lineno}" for f in traceback.extract_tb(trace)][-3:]
+    log(f"error: {kind.__name__} at {' > '.join(where)}")
+
+
 class Buttons:
     """What the windows' buttons may start."""
 
@@ -294,6 +309,7 @@ def main():
         import ctypes
 
         ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # real pixels on every screen, so pictures and boxes line up
+    threading.excepthook = lambda a: log_error(a.exc_type, a.exc_value, a.exc_traceback)
     system = sy.current()
     if not system.only_copy():
         sys.exit("Glance is already running.")

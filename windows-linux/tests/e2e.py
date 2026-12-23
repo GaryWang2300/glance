@@ -148,9 +148,12 @@ def main():
     keyboard.tap(Key.esc)
     time.sleep(1)
     beat = app.out / "beat"
-    size = beat.stat().st_size
+    beats = lambda: beat.stat().st_size if beat.exists() else 0
+    size = beats()
     time.sleep(1)
-    check("Esc really stops Claude", beat.stat().st_size == size)
+    check("Esc really stops Claude", 0 < size == beats())
+    if not app.message(0, 0)[0]["pid"]:
+        return  # nothing below can work
     environment = (app.out / "environment.txt").read_text().upper()
     check("an API key is never passed on", "ANTHROPIC" not in environment and "PATH" in environment)
     arguments = json.loads((app.out / "arguments.json").read_text(encoding="utf-8"))
@@ -180,7 +183,7 @@ def main():
     title()
     time.sleep(0.6)
     click(*star, hold=1.5)
-    spoken, picture = app.message(5, 300)
+    spoken, picture = app.message(5, 90)
     check("holding it sends your words", spoken["text"].lower().startswith("what color is the square"), spoken)
     check("with a picture", picture is not None)
     time.sleep(1.5)
@@ -221,5 +224,10 @@ finally:
     finally:
         for p in processes:
             p.kill()
+        if failed or sys.exc_info()[0]:
+            for log in TEMP.glob("*/glance.log"):
+                print(f"--- {log.parent.name}\n{log.read_text()}")
+            if not WINDOWS:
+                print(subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout)
 print("SOME FAILED: " + ", ".join(failed) if failed else "ALL PASSED")
 sys.exit(bool(failed))

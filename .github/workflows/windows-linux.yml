@@ -56,7 +56,7 @@ jobs:
           .venv/bin/python -c "import sounddevice, onnx_asr, tkinter, Xlib, PIL.ImageTk"
       - name: Install what only the tests need
         run: |
-          apt-get install -yq xvfb openbox espeak-ng curl ca-certificates build-essential python3-dev
+          apt-get install -yq xvfb openbox x11-utils espeak-ng curl ca-certificates build-essential python3-dev
           .venv/bin/pip install .[test]
       - name: Logic
         run: .venv/bin/python -m pytest -q
