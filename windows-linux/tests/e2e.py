@@ -84,7 +84,8 @@ class App:
 def shortcut(letter):
     with keyboard.pressed(Key.ctrl_l), keyboard.pressed(Key.alt_l):
         time.sleep(0.05)
-        keyboard.tap(KeyCode.from_vk(ord(letter.upper())) if WINDOWS else letter)
+        # By number, because pynput sends plain letters straight to the window on Linux, which skips shortcuts.
+        keyboard.tap(KeyCode.from_vk(ord(letter.upper() if WINDOWS else letter)))
 
 
 def drag(start, end):

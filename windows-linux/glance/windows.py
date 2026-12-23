@@ -39,13 +39,18 @@ def prepare(root) -> None:
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
 
 
+def move(w, place: str) -> None:
+    """Moves a window right away. Tk normally waits, and forgets the move if the system reports the old place first."""
+    w.geometry(place)
+    w.update_idletasks()
+
+
 def bare(root, **options) -> tk.Toplevel:
     """A borderless window on top of the others that never takes the keyboard from the app in use."""
     w = tk.Toplevel(root, class_="Glance", **options)
     w.overrideredirect(True)
     w.attributes("-topmost", True)
-    w.geometry(f"+{OFFSCREEN}+{OFFSCREEN}")
-    w.update_idletasks()
+    move(w, f"+{OFFSCREEN}+{OFFSCREEN}")
     if WINDOWS:
         import ctypes
         from ctypes import wintypes as t
@@ -299,12 +304,12 @@ class FloatingButton:
         x, y = self.s.button_spot or (width - self.SIZE - 18, height // 2 - self.SIZE)
         if not self.s.button_spot or not WINDOWS:  # on Windows, other screens can have any numbers
             x, y = min(max(0, x), width - self.SIZE), min(max(0, y), height - 2 * self.SIZE)
-        self.w.geometry(f"+{x}+{y}")
+        move(self.w, f"+{x}+{y}")
         self.w.lift()
         self.shown = True
 
     def hide(self):
-        self.w.geometry(f"+{OFFSCREEN}+{OFFSCREEN}")
+        move(self.w, f"+{OFFSCREEN}+{OFFSCREEN}")
         self.shown = False
 
     def listening(self, on):
@@ -417,13 +422,13 @@ class Highlighter:
         g, t = self.GAP + self.THICK, self.THICK
         x, y, w, h = place[0] - g, place[1] - g, place[2] + 2 * g, place[3] + 2 * g
         for side, (a, b, c, d) in zip(self.sides, ((x, y, w, t), (x, y + h - t, w, t), (x, y, t, h), (x + w - t, y, t, h))):
-            side.geometry(f"{c}x{d}{a:+d}{b:+d}")
+            move(side, f"{c}x{d}{a:+d}{b:+d}")
             side.lift()
         if text:
             self.label.configure(text=text)
             self.tag.update_idletasks()
             above = y - self.tag.winfo_reqheight() - 4
-            self.tag.geometry(f"{x:+d}{above if above >= 0 else y + h + 4:+d}")
+            move(self.tag, f"{x:+d}{above if above >= 0 else y + h + 4:+d}")
             self.tag.lift()
         self.timer = self.root.after(int(seconds * 1000), self.clear)
 
@@ -432,4 +437,4 @@ class Highlighter:
             self.root.after_cancel(self.timer)
             self.timer = None
         for w in (*self.sides, self.tag):
-            w.geometry(f"+{OFFSCREEN}+{OFFSCREEN}")
+            move(w, f"+{OFFSCREEN}+{OFFSCREEN}")

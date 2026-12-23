@@ -47,14 +47,7 @@ class Glance:
         self.window_ui.changed()
         self.poll()
         self.watch()
-        self.report()
         self.root.mainloop()
-
-    def report(self):  # TEMPORARY
-        if self.button:
-            for n, w in (("button", self.button.w), ("side", self.box.sides[0]), ("chat", self.root)):
-                log(f"DEBUG {n} mapped={w.winfo_ismapped()} real={w.winfo_rootx()},{w.winfo_rooty()} asked={w.wm_geometry()} last={self.last_window}")
-        self.root.after(1000, self.report)
 
     def poll(self):
         try:
