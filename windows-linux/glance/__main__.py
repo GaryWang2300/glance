@@ -1,0 +1,304 @@
+"""Starts Glance and connects its parts."""
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
+
+from . import claude
+from . import settings as st
+from . import system as sy
+from .audio import Recorder
+from .chat import Chat
+from .settings import log
+from .speech import SpeechEngine
+from .text import strip_name
+from .windows import OFFSCREEN, WINDOWS, AreaPicker, ChatWindow, FloatingButton, Highlighter, SettingsWindow, prepare
+
+LONGEST_TALK = 60
+
+
+class Glance:
+    def __init__(self, system):
+        self.system, self.settings = system, st.load()
+        self.events: queue.SimpleQueue = queue.SimpleQueue()  # other threads only ever put things in here
+        self.last_window, self.looking, self.talking, self.saving = None, False, None, None
+        self.shortcuts = None
+        self.recorder, self.speech = Recorder(), SpeechEngine()
+        # One thread each, so recording steps stay in order and the speech model does one thing at a time.
+        self.audio, self.work = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+
+        self.root = tk.Tk(className="Glance")
+        prepare(self.root)
+        buttons = Buttons(self)
+        self.chat = Chat(self.settings, self.make_session, self.changed, self.point)
+        self.window_ui = ChatWindow(self.root, self.chat, buttons, system.can_see)
+        self.settings_ui = None
+        self.box = Highlighter(self.root) if system.can_see else None
+        self.button = FloatingButton(self.root, self.settings, buttons, self.save_soon) if system.can_see else None
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.apply()
+
+    def run(self):
+        threading.Thread(target=lambda: self.events.put((self.checked, (claude.problem(),))), daemon=True).start()
+        self.window_ui.changed()
+        self.poll()
+        self.watch()
+        self.root.mainloop()
+
+    def poll(self):
+        try:
+            while True:
+                function, values = self.events.get_nowait()
+                function(*values)
+        except queue.Empty:
+            pass
+        self.root.after(15, self.poll)
+
+    def watch(self):
+        """Remembers which window you were in, because clicking Glance can bring its own to the front."""
+        if window := self.system.front_window():
+            self.last_window = window
+        self.root.after(200, self.watch)
+
+    def checked(self, problem):
+        log("claude: " + ("needs setup" if problem else "ready"))
+        if problem:
+            self.window_ui.say(problem)
+
+    def make_session(self, model, system, on_event):
+        return claude.ClaudeSession(model, system, lambda e: self.events.put((on_event, (e,))))
+
+    def changed(self):
+        self.window_ui.changed()
+
+    # Settings and windows
+
+    def apply(self):
+        if self.button:
+            if self.settings.show_button and not self.button.shown:
+                self.button.place()
+            elif not self.settings.show_button and self.button.shown:
+                self.button.hide()
+                self.open()  # otherwise there would be no way back
+        wanted = {"window": self.settings.window_shortcut, "area": self.settings.area_shortcut}
+        if wanted != self.shortcuts:
+            self.shortcuts = wanted
+            taken = self.system.set_shortcuts(wanted, lambda name: self.events.put((getattr(self, name), ())))
+            log(f"shortcuts ready, {len(taken)} taken")
+            if taken:
+                self.window_ui.say(f"Another app already uses {' and '.join(taken)}. You can pick a different shortcut in Settings.")
+
+    def save_soon(self):
+        if self.saving:
+            self.root.after_cancel(self.saving)
+        self.saving = self.root.after(400, self.save)
+
+    def save(self):
+        self.saving = None
+        try:
+            st.save(self.settings)
+        except OSError as e:
+            self.window_ui.say(f"Couldn't save the settings: {e.strerror}")
+        self.apply()
+
+    def open(self, typing=True):
+        self.root.deiconify()
+        self.root.lift()
+        if typing:
+            self.root.focus_force()
+            self.window_ui.entry.focus_set()
+
+    def close(self):
+        if self.button and self.button.shown:
+            self.box.clear()
+            self.root.withdraw()
+        else:
+            self.quit()
+
+    def quit(self):
+        self.chat.reset()
+        if self.saving:
+            self.save()
+        self.root.destroy()
+        os._exit(0)  # a download or a recording may still be running
+
+    def open_settings(self):
+        if self.settings_ui and self.settings_ui.w.winfo_exists():
+            self.settings_ui.w.lift()
+            self.settings_ui.w.focus_force()
+        else:
+            self.settings_ui = SettingsWindow(self.root, self.settings, self.save_soon, self.system.can_see)
+
+    # Looking
+
+    def window(self):
+        self.look(area=False)
+
+    def area(self):
+        self.look(area=True)
+
+    def look(self, area, words=None, fresh=True):
+        """Moves Glance out of the way, takes the picture and comes back. With words, they are the question."""
+        if self.looking or not self.system.can_see:
+            return
+        self.looking = True
+        self.box.clear()
+        target, visible, place = self.last_window, self.root.state() == "normal", self.root.geometry()
+        self.button.hide()
+        if visible and WINDOWS:
+            self.root.geometry(f"+{OFFSCREEN}+{OFFSCREEN}")  # hiding it would fade out slowly and end up in the picture
+        elif visible:
+            self.root.withdraw()
+
+        def back():
+            if visible and WINDOWS:
+                self.root.geometry(place)
+            elif visible:
+                self.root.geometry(place)
+                self.root.deiconify()
+            if self.settings.show_button:
+                self.button.place()
+
+        def take():
+            shot = problem = None
+            try:
+                frame = self.system.screen() if area else target and self.system.frame(target)
+                if not frame:
+                    problem = "There's no open window to look at. Click the one you want, then try again."
+                else:
+                    image = self.system.grab()
+                    left, top = self.system.screen()[:2]
+                    if area:
+                        AreaPicker(self.root, image, frame, lambda box: picked(image, left, top, box))
+                        return
+                    x, y, w, h = frame
+                    image = image.crop((x - left, y - top, x - left + w, y - top + h))
+                    shot = sy.Shot(image, sy.encode(image), frame, target)
+            except Exception as e:
+                log(f"picture failed: {type(e).__name__}: {e}")
+                problem = "The screen picture didn't work. Try again."
+            finish(shot, problem)
+
+        def picked(image, left, top, box):
+            shot = None
+            if box:
+                image = image.crop(box)
+                shot = sy.Shot(image, sy.encode(image), (box[0] + left, box[1] + top, image.width, image.height))
+            finish(shot, None)
+
+        def finish(shot, problem):
+            self.looking = False
+            back()
+            if words is not None:
+                self.chat.heard(words, shot, fresh)
+            elif shot:
+                self.window_ui.notice = ""
+                self.chat.received(shot)
+            elif problem:
+                self.window_ui.say(problem)
+            else:
+                return
+            self.open(typing=words is None)
+
+        self.root.after(200, take)
+
+    def copied(self):
+        try:
+            image = self.system.copied_picture()
+            shot = sy.Shot(image, sy.encode(image))
+        except Exception as e:
+            self.window_ui.say(str(e) if type(e) is OSError else "That picture couldn't be read. Try copying it again.")
+            return
+        self.window_ui.notice = ""
+        self.chat.received(shot)
+
+    def point(self, shot, pointer):
+        # Windows move, so ask where this one is now.
+        frame = self.system.frame(shot.window) if shot.window else shot.frame
+        if frame and self.box:
+            self.box.show(pointer.on_screen(frame), pointer.label)
+
+    # Talking
+
+    def talk(self, on):
+        if on and self.talking is None:
+            mine = self.talking = object()
+            self.show_listening("Listening")
+
+            def start():
+                try:
+                    self.recorder.start(lambda: None)
+                except Exception as e:
+                    log(f"microphone failed: {type(e).__name__}: {e}")
+                    self.events.put((self.no_microphone, (mine,)))
+
+            self.audio.submit(start)
+            self.root.after(LONGEST_TALK * 1000, lambda: self.talk(False) if self.talking is mine else None)
+        elif not on and self.talking is not None:
+            self.talking = None
+            self.show_listening(None)
+            fresh = self.root.state() != "normal"
+            self.work.submit(self.understand, self.audio.submit(self.recorder.stop), fresh)
+
+    def show_listening(self, text):
+        self.window_ui.talk.configure(text=text or "Hold to talk")
+        if self.button:
+            self.button.listening(bool(text))
+
+    def no_microphone(self, mine):
+        if self.talking is mine:
+            self.talking = None
+            self.show_listening(None)
+        self.window_ui.say("The microphone didn't open. Check that it's connected and allowed.")
+        self.open(typing=False)
+
+    def understand(self, recording, fresh):
+        """Runs on the speech thread."""
+        try:
+            samples, rate = recording.result()
+            self.speech.load(lambda text: self.events.put((self.window_ui.say, (text,))))
+            words = strip_name(self.speech.transcribe(samples, rate), self.settings.name)
+        except Exception as e:
+            log(f"speech failed: {type(e).__name__}")
+            self.events.put((self.window_ui.say, ("I couldn't turn that into words. The first time, it needs the internet to download the speech model.",)))
+            return
+        self.events.put((self.heard, (words, fresh)))
+
+    def heard(self, words, fresh):
+        if not words:
+            self.window_ui.say("I didn't hear anything. Hold, speak, then let go.")
+            self.open(typing=False)
+            return
+        self.window_ui.notice = ""
+        if self.system.can_see and self.last_window and not self.looking:
+            self.look(area=False, words=words, fresh=fresh)
+        else:
+            self.chat.heard(words, None, fresh)
+            self.open(typing=False)
+
+
+class Buttons:
+    """What the windows' buttons may start."""
+
+    def __init__(self, app):
+        self.window, self.area, self.copied, self.talk = app.window, app.area, app.copied, app.talk
+        self.open, self.settings, self.quit = app.open, app.open_settings, app.quit
+
+
+def main():
+    if sys.stderr is None:  # Windows gives apps without a console nowhere to print, which breaks the download's progress bar
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+    if WINDOWS:
+        import ctypes
+
+        ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # real pixels on every screen, so pictures and boxes line up
+    system = sy.current()
+    if not system.only_copy():
+        sys.exit("Glance is already running.")
+    Glance(system).run()
+
+
+if __name__ == "__main__":
+    main()

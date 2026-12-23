@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glance-helper"
+version = "0.1.0"
+description = "Looks at your screen when you ask, and helps. Experimental Windows and Linux version of Glance."
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "pillow>=11",
+    "python-xlib==0.33; sys_platform == 'linux'",
+    "onnx-asr[cpu,hub]==0.13.0",
+    "numpy",
+    "sounddevice==0.5.6",
+]
+
+[project.optional-dependencies]
+test = ["pytest", "pynput==1.8.2"]
+
+[project.gui-scripts]
+glance = "glance.__main__:main"
+
+[tool.setuptools]
+packages = ["glance"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -18,6 +18,8 @@ The name it answers to, colors, sizes, places, shortcuts and help style can all 
 
 To install it, see [How to set it up](#how-to-set-it-up) at the bottom.
 
+There is also an experimental, simpler [version for Windows and Linux](windows-linux/README.md).
+
 ## Privacy
 
 - Pictures of your screen and your words are sent to Anthropic, through Claude Code. While Glance does a job for you, it takes a new picture after each step.

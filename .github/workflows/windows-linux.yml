@@ -1,0 +1,75 @@
+name: Windows and Linux
+on:
+  push:
+    paths: ["windows-linux/**", ".github/workflows/windows-linux.yml"]
+  pull_request:
+    paths: ["windows-linux/**", ".github/workflows/windows-linux.yml"]
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: windows-linux
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/huggingface, key: parakeet-v2-int8-13288b3-windows }
+      - name: Install as the README says
+        run: |
+          py -3.12 -m venv .venv
+          .venv\Scripts\pip install .
+      - run: .venv\Scripts\pip install .[test]
+      - name: Logic
+        run: .venv\Scripts\python -m pytest -q
+      - name: The real app
+        run: .venv\Scripts\python tests\e2e.py shots
+      - name: The real Claude Code, signed out
+        if: always()
+        run: |
+          irm https://claude.ai/install.ps1 | iex
+          .venv\Scripts\python tests\real_claude.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-screenshots, path: windows-linux/shots }
+
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04 # a bare system, so a step missing from the README shows up here
+    timeout-minutes: 25
+    env: { DEBIAN_FRONTEND: noninteractive, DISPLAY: ":9", LANG: C.UTF-8, HF_HOME: /hf }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: /hf, key: parakeet-v2-int8-13288b3-linux }
+      - name: Install as the README says
+        run: |
+          apt-get update -q
+          apt-get install -yq python3-venv python3-tk libportaudio2 wl-clipboard
+          python3 -m venv .venv
+          .venv/bin/pip install .
+          .venv/bin/python -c "import sounddevice, onnx_asr, tkinter, Xlib, PIL.ImageTk"
+      - name: Install what only the tests need
+        run: |
+          apt-get install -yq xvfb openbox espeak-ng curl ca-certificates build-essential python3-dev
+          .venv/bin/pip install .[test]
+      - name: Logic
+        run: .venv/bin/python -m pytest -q
+      - name: The real app
+        run: |
+          Xvfb :9 -screen 0 1280x900x24 & sleep 2
+          openbox & sleep 1
+          .venv/bin/python tests/e2e.py shots
+      - name: The real Claude Code, signed out
+        if: always()
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          .venv/bin/python tests/real_claude.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-screenshots, path: windows-linux/shots }
