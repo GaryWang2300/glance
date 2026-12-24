@@ -205,9 +205,9 @@ def main():
 
 
 def bar_shown():
-    """Whether Glance's dark bar is at the top middle of the screen."""
+    """Whether Glance's dark bar is at the top middle of the screen. Looks just above its buttons."""
     now = screen()
-    return sum(close(now.getpixel((now.width // 2 + dx, 30)), BACK, 3) for dx in range(-190, 190, 10)) > 15
+    return sum(close(now.getpixel((now.width // 2 + dx, 18)), BACK, 3) for dx in range(-190, 190, 10)) > 15
 
 
 def hey_glance(title, before):

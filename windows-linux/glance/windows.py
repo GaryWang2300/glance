@@ -243,8 +243,8 @@ class Bar:
         self.title = tk.Label(row, bg=BACK, fg=TEXT, anchor="w", justify="left")
         self.title.pack(side="left", fill="x", expand=True)
         for text, command in (("Close", self.close), ("Open chat", do.open)):
-            ttk.Button(row, text=text, command=command, takefocus=False).pack(side="right", padx=(8, 0))
-        self.stop = ttk.Button(row, text="Stop", command=chat.stop, takefocus=False)
+            ttk.Button(row, text=text, width=-5, command=command, takefocus=False).pack(side="right", padx=(8, 0))
+        self.stop = ttk.Button(row, text="Stop", width=-5, command=chat.stop, takefocus=False)
         self.page = tk.Text(f, width=1, height=1, bg=BACK, fg=TEXT, relief="flat", highlightthickness=0, wrap="word", font="TkTextFont", cursor="arrow",
                             state="disabled", spacing1=2, spacing2=3, spacing3=4, takefocus=False)
         style_answers(self.page)
