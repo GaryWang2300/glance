@@ -3,6 +3,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -12,10 +13,11 @@ from . import settings as st
 from . import system as sy
 from .audio import Recorder
 from .chat import Chat
+from .ears import OpenMic, is_stop, wake_words
 from .settings import log
 from .speech import SpeechEngine
 from .text import strip_name
-from .windows import OFFSCREEN, WINDOWS, AreaPicker, ChatWindow, FloatingButton, Highlighter, SettingsWindow, prepare
+from .windows import OFFSCREEN, WINDOWS, AreaPicker, Bar, ChatWindow, FloatingButton, Highlighter, SettingsWindow, prepare
 
 LONGEST_TALK = 60
 
@@ -27,6 +29,9 @@ class Glance:
         self.last_window, self.looking, self.talking, self.saving = None, False, None, None
         self.shortcuts = None
         self.recorder, self.speech = Recorder(), SpeechEngine()
+        self.waking, self.ears_on, self.ears_ready, self.locked, self.was_open = False, False, False, False, False
+        self.ears = OpenMic(self.speech.transcribe, lambda: self.settings.name, lambda: self.events.put((self.woken, ())),
+                            lambda words: self.events.put((self.told, (words,))), lambda e: log(f"listening failed: {type(e).__name__}"))
         # One thread each, so recording steps stay in order and the speech model does one thing at a time.
         self.audio, self.work = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
 
@@ -37,6 +42,7 @@ class Glance:
         self.chat = Chat(self.settings, self.make_session, self.changed, self.point)
         self.window_ui = ChatWindow(self.root, self.chat, buttons, system.can_see)
         self.settings_ui = None
+        self.bar = Bar(self.root, self.chat, buttons) if system.can_see else None
         self.box = Highlighter(self.root) if system.can_see else None
         self.button = FloatingButton(self.root, self.settings, buttons, self.save_soon) if system.can_see else None
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -47,6 +53,7 @@ class Glance:
         self.window_ui.changed()
         self.poll()
         self.watch()
+        threading.Thread(target=self.watch_lock, daemon=True).start()
         self.root.mainloop()
 
     def poll(self):
@@ -64,6 +71,20 @@ class Glance:
             self.last_window = window
         self.root.after(200, self.watch)
 
+    def watch_lock(self):
+        """Runs on its own thread, because asking Linux takes a moment."""
+        while True:
+            locked = self.settings.listen and self.system.locked()
+            if locked != self.locked:
+                self.events.put((self.lock_changed, (locked,)))
+            if self.ears.silent():
+                self.audio.submit(self.open_ears)
+            time.sleep(3)
+
+    def lock_changed(self, locked):
+        self.locked = locked
+        self.listen_or_not()
+
     def checked(self, problem):
         log("claude: " + ("needs setup" if problem else "ready"))
         if problem:
@@ -74,6 +95,24 @@ class Glance:
 
     def changed(self):
         self.window_ui.changed()
+        if self.bar:
+            self.bar.changed()
+
+    def say(self, text):
+        self.window_ui.say(text)
+        if self.bar:
+            self.bar.say(text)
+
+    # Talking uses the bar, unless the chat is already open.
+
+    def is_open(self):
+        return self.root.state() == "normal" or bool(self.bar and self.bar.shown)
+
+    def present(self):
+        if self.bar and self.settings.show_bar and self.root.state() != "normal":
+            self.bar.show()
+        else:
+            self.open(typing=False)
 
     # Settings and windows
 
@@ -84,6 +123,7 @@ class Glance:
             elif not self.settings.show_button and self.button.shown:
                 self.button.hide()
                 self.open()  # otherwise there would be no way back
+        self.listen_or_not()
         wanted = {"window": self.settings.window_shortcut, "area": self.settings.area_shortcut}
         if wanted != self.shortcuts:
             self.shortcuts = wanted
@@ -106,6 +146,8 @@ class Glance:
         self.apply()
 
     def open(self, typing=True):
+        if self.bar:
+            self.bar.close()
         self.root.deiconify()
         self.root.lift()
         if typing:
@@ -149,6 +191,7 @@ class Glance:
         self.box.clear()
         target, visible, place = self.last_window, self.root.state() == "normal", self.root.geometry()
         self.button.hide()
+        self.bar.step_aside(True)
         if visible and WINDOWS:
             self.root.geometry(f"+{OFFSCREEN}+{OFFSCREEN}")  # hiding it would fade out slowly and end up in the picture
         elif visible:
@@ -162,6 +205,7 @@ class Glance:
                 self.root.deiconify()
             if self.settings.show_button:
                 self.button.place()
+            self.bar.step_aside(False)
 
         def take():
             shot = problem = None
@@ -202,7 +246,7 @@ class Glance:
                 self.window_ui.say(problem)
             else:
                 return
-            self.open(typing=words is None)
+            self.open() if words is None else self.present()
 
         self.root.after(200, take)
 
@@ -227,7 +271,11 @@ class Glance:
     def talk(self, on):
         if on and self.talking is None:
             mine = self.talking = object()
+            self.was_open = self.is_open()
+            self.waking = False
+            self.listen_or_not()
             self.show_listening("Listening")
+            self.present()
 
             def start():
                 try:
@@ -241,44 +289,120 @@ class Glance:
         elif not on and self.talking is not None:
             self.talking = None
             self.show_listening(None)
-            fresh = self.root.state() != "normal"
-            self.work.submit(self.understand, self.audio.submit(self.recorder.stop), fresh)
+            self.work.submit(self.understand, self.audio.submit(self.recorder.stop), not self.was_open)
+            self.listen_or_not()
 
     def show_listening(self, text):
         self.window_ui.talk.configure(text=text or "Hold to talk")
         if self.button:
             self.button.listening(bool(text))
+        if self.bar:
+            self.bar.listening(text)
+
+    # Hey Glance
+
+    def listen_or_not(self):
+        """Opens or closes the microphone for "Hey Glance". It is closed while you hold to talk, so the two never fight over it."""
+        want = self.settings.listen and not self.locked and self.talking is None
+        if want and not self.ears_ready:
+            if self.ears_ready is False:
+                self.ears_ready = None  # loading
+                self.work.submit(self.load_ears)
+            return
+        if want == self.ears_on:
+            return
+        self.ears_on = want
+        if not want and self.waking:
+            self.waking = False
+            self.show_listening(None)
+        self.audio.submit(self.open_ears if want else self.ears.close)
+
+    def load_ears(self):
+        """Runs on the speech thread, because the first time it downloads the speech model."""
+        try:
+            self.speech.load(lambda text: self.events.put((self.say, (text,))))
+        except Exception as e:
+            log(f"speech failed: {type(e).__name__}")
+            self.events.put((self.ears_loaded, (False,)))
+            return
+        self.events.put((self.ears_loaded, (True,)))
+
+    def ears_loaded(self, ok):
+        if ok:
+            self.ears_ready = True
+            self.window_ui.say("")
+            self.listen_or_not()
+        else:
+            self.say("I couldn't get the speech model, so I'm not listening for \u201cHey Glance\u201d. Check your internet, then start Glance again.")
+
+    def open_ears(self):
+        """Runs on the recording thread."""
+        try:
+            self.ears.open()
+            log("listening")
+        except Exception as e:
+            log(f"microphone failed: {type(e).__name__}")
+            self.events.put((self.say, ("The microphone didn't open, so I'm not listening for \u201cHey Glance\u201d. Check that it's connected and allowed.",)))
+
+    def woken(self):
+        if not self.ears_on:
+            return
+        self.was_open, self.waking = self.is_open(), True
+        self.clear_notice()
+        self.show_listening("Listening")
+        self.present()
+
+    def told(self, words):
+        if not self.waking:
+            return
+        self.waking = False
+        self.show_listening(None)
+        if is_stop(words) or not words:
+            if words and self.chat.busy:
+                self.chat.stop()
+            elif self.bar and not self.chat.busy and (words or not self.was_open):
+                self.bar.close()
+            return
+        self.heard(words, not self.was_open)
+
+    def clear_notice(self):
+        self.window_ui.notice = ""
+        if self.bar:
+            self.bar.notice = ""
 
     def no_microphone(self, mine):
         if self.talking is mine:
             self.talking = None
             self.show_listening(None)
-        self.window_ui.say("The microphone didn't open. Check that it's connected and allowed.")
-        self.open(typing=False)
+        self.say("The microphone didn't open. Check that it's connected and allowed.")
+        self.listen_or_not()
+        self.present()
 
     def understand(self, recording, fresh):
         """Runs on the speech thread."""
         try:
             samples, rate = recording.result()
-            self.speech.load(lambda text: self.events.put((self.window_ui.say, (text,))))
-            words = strip_name(self.speech.transcribe(samples, rate), self.settings.name)
+            self.speech.load(lambda text: self.events.put((self.say, (text,))))
+            text = self.speech.transcribe(samples, rate)
+            words = wake_words(text, self.settings.name)
+            words = strip_name(text, self.settings.name) if words is None else words
         except Exception as e:
             log(f"speech failed: {type(e).__name__}")
-            self.events.put((self.window_ui.say, ("I couldn't turn that into words. The first time, it needs the internet to download the speech model.",)))
+            self.events.put((self.say, ("I couldn't turn that into words. The first time, it needs the internet to download the speech model.",)))
             return
         self.events.put((self.heard, (words, fresh)))
 
     def heard(self, words, fresh):
         if not words:
-            self.window_ui.say("I didn't hear anything. Hold, speak, then let go.")
-            self.open(typing=False)
+            self.say("I didn't hear anything. Hold, speak, then let go.")
+            self.present()
             return
-        self.window_ui.notice = ""
+        self.clear_notice()
         if self.system.can_see and self.last_window and not self.looking:
             self.look(area=False, words=words, fresh=fresh)
         else:
             self.chat.heard(words, None, fresh)
-            self.open(typing=False)
+            self.present()
 
 
 def log_error(kind, error, trace, *_):

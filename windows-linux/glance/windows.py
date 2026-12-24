@@ -69,6 +69,38 @@ def text_box(parent, height, **options) -> tk.Text:
                    highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT, font="TkTextFont", undo=True, **options)
 
 
+def style_answers(page: tk.Text) -> None:
+    family, size, t = font.nametofont("TkTextFont").actual("family"), 10, page.tag_configure
+    t("you", foreground=SOFT, spacing1=14)
+    t("heading", font=(family, size + 1, "bold"), spacing1=10)
+    t("bold", font=(family, size, "bold"))
+    t("italic", font=(family, size, "italic"))
+    t("code", font="TkFixedFont", background=FIELD)
+    t("block", font="TkFixedFont", background=FIELD, lmargin1=10, lmargin2=10, wrap="char")
+    t("soft", foreground=SOFT)
+    for depth in range(4):
+        t(f"item{depth}", lmargin1=8 + 18 * depth, lmargin2=30 + 18 * depth, tabs=(30 + 18 * depth,))
+
+
+def write_answer(page: tk.Text, text: str) -> None:
+    def line(before, words, tag):
+        page.insert("end", before, tag)
+        for piece, look in inline(words):
+            page.insert("end", piece, (tag, look) if look else (tag,))
+        page.insert("end", "\n", tag)
+
+    for kind, *parts in blocks(text):
+        if kind == "rule":
+            page.insert("end", "\n")
+        elif kind == "code":
+            page.insert("end", parts[0] + "\n", "block")
+        elif kind == "item":
+            marker, words, depth = parts
+            line(f"{marker}\t", words, f"item{depth}")
+        else:
+            line("", parts[0], kind)
+
+
 class ChatWindow:
     def __init__(self, root, chat, do, can_see: bool):
         """`do` has the things the buttons start: window, area, copied, talk(on) and settings."""
@@ -115,17 +147,7 @@ class ChatWindow:
         self.page.bind("<Configure>", self._margins)
         root.bind("<Escape>", lambda _: chat.stop())
 
-        family, size = font.nametofont("TkTextFont").actual("family"), 10
-        t = self.page.tag_configure
-        t("you", foreground=SOFT, spacing1=14)
-        t("heading", font=(family, size + 1, "bold"), spacing1=10)
-        t("bold", font=(family, size, "bold"))
-        t("italic", font=(family, size, "italic"))
-        t("code", font="TkFixedFont", background=FIELD)
-        t("block", font="TkFixedFont", background=FIELD, lmargin1=10, lmargin2=10, wrap="char")
-        t("soft", foreground=SOFT)
-        for depth in range(4):
-            t(f"item{depth}", lmargin1=8 + 18 * depth, lmargin2=30 + 18 * depth, tabs=(30 + 18 * depth,))
+        style_answers(self.page)
 
     def _margins(self, event):
         # About 60 characters a line, so answers stay easy to read in a wide window.
@@ -172,7 +194,7 @@ class ChatWindow:
             elif not m.text:
                 p.insert("end", "Thinking\n", "soft")
             else:
-                self._answer(hide_pointer(m.text))
+                write_answer(p, hide_pointer(m.text))
                 if m.failed and m is chat.messages[-1]:
                     b = ttk.Button(p, text="Try again", command=chat.retry, takefocus=False, cursor="arrow")
                     p.window_create("end", window=b, pady=6)
@@ -201,23 +223,106 @@ class ChatWindow:
         self.page.image_create("end", image=self.photos[id(shot)], pady=4)
         self.page.insert("end", "\n")
 
-    def _answer(self, text):
-        for kind, *parts in blocks(text):
-            if kind == "rule":
-                self.page.insert("end", "\n")
-            elif kind == "code":
-                self.page.insert("end", parts[0] + "\n", "block")
-            elif kind == "item":
-                marker, words, depth = parts
-                self._inline(f"{marker}\t", words, f"item{depth}")
-            else:
-                self._inline("", parts[0], kind)
 
-    def _inline(self, before, words, tag):
-        self.page.insert("end", before, tag)
-        for piece, look in inline(words):
-            self.page.insert("end", piece, (tag, look) if look else (tag,))
-        self.page.insert("end", "\n", tag)
+class Bar:
+    """A slim bar at the top of the screen: what Glance hears, thinks and answers. It never takes the keyboard."""
+    WIDTH, MOST = 440, 14
+
+    def __init__(self, root, chat, do):
+        self.root, self.chat, self.do = root, chat, do
+        self.shown, self.hearing, self.notice, self.idle, self.waiting = False, None, "", 0.0, None
+        self.away = False  # while a picture is taken
+        self.w = bare(root, bg=LINE)
+        f = tk.Frame(self.w, bg=BACK, padx=14, pady=10)
+        f.pack(padx=1, pady=1)
+        row = tk.Frame(f, bg=BACK)
+        row.pack(fill="x")
+        self.dot = tk.Canvas(row, width=12, height=12, bg=BACK, highlightthickness=0)
+        self.light = self.dot.create_oval(1, 1, 11, 11, fill=ACCENT, outline="")
+        self.dot.pack(side="left", padx=(0, 8))
+        self.title = tk.Label(row, bg=BACK, fg=TEXT, anchor="w", justify="left")
+        self.title.pack(side="left", fill="x", expand=True)
+        for text, command in (("Close", self.close), ("Open chat", do.open)):
+            ttk.Button(row, text=text, command=command, takefocus=False).pack(side="right", padx=(8, 0))
+        self.stop = ttk.Button(row, text="Stop", command=chat.stop, takefocus=False)
+        self.page = tk.Text(f, width=1, height=1, bg=BACK, fg=TEXT, relief="flat", highlightthickness=0, wrap="word", font="TkTextFont", cursor="arrow",
+                            state="disabled", spacing1=2, spacing2=3, spacing3=4, takefocus=False)
+        style_answers(self.page)
+        self.strut = tk.Frame(f, bg=BACK, width=self.WIDTH - 30, height=0)
+        self.strut.pack()
+        self._tick()
+
+    def show(self):
+        self.shown, self.idle = True, 0.0
+        self.changed()
+
+    def close(self):
+        self.shown, self.notice, self.hearing = False, "", None
+        self.place()
+
+    def step_aside(self, away):
+        """For pictures of the screen."""
+        self.away = away
+        self.place()
+
+    def listening(self, text):
+        self.hearing = text
+        self.changed()
+
+    def say(self, text):
+        self.notice = text
+        self.changed()
+
+    def changed(self):
+        if self.shown and self.waiting is None:
+            self.waiting = self.root.after(60, self.draw)
+
+    def draw(self):
+        self.waiting = None
+        if not self.shown:
+            return
+        chat, last = self.chat, self.chat.messages[-1] if self.chat.messages else None
+        answer = "" if self.hearing or self.notice or not last or last.mine else hide_pointer(last.text)
+        title = self.hearing or self.notice or ("Thinking" if chat.busy and not answer else "Answering" if chat.busy else "Glance" if answer else "What do you need?")
+        self.title.configure(text=title, wraplength=self.WIDTH - 220)
+        self.dot.itemconfigure(self.light, fill="#FF7A59" if self.hearing else ACCENT)
+        self.stop.pack(side="right") if chat.busy else self.stop.pack_forget()
+        p = self.page
+        p.configure(state="normal")
+        p.delete("1.0", "end")
+        if answer:
+            write_answer(p, answer)
+            p.delete("end-1c")
+            p.pack(fill="x", pady=(8, 0), before=self.strut)
+            self.w.update_idletasks()
+            lines = p.count("1.0", "end", "displaylines")
+            lines = lines[0] if isinstance(lines, tuple) else lines or 1
+            p.configure(height=min(self.MOST, max(1, lines)))
+        else:
+            p.pack_forget()
+        p.configure(state="disabled")
+        self.place()
+
+    def place(self):
+        if not self.shown or self.away:
+            move(self.w, f"+{OFFSCREEN}+{OFFSCREEN}")
+            return
+        self.w.update_idletasks()
+        move(self.w, f"+{(self.w.winfo_screenwidth() - self.w.winfo_reqwidth()) // 2}+12")
+        self.w.lift()
+
+    def _tick(self):
+        """Leaves once you've had time to read, unless it's busy or you're pointing at it."""
+        x, y = self.w.winfo_pointerxy()
+        over = 0 <= x - self.w.winfo_rootx() < self.w.winfo_width() and 0 <= y - self.w.winfo_rooty() < self.w.winfo_height()
+        self.idle = 0.0 if not self.shown or self.chat.busy or self.hearing or over else self.idle + 0.5
+        if self.shown and self.idle >= reading_time(self.chat.messages[-1].text if self.chat.messages else ""):
+            self.close()
+        self.root.after(500, self._tick)
+
+
+def reading_time(text: str) -> float:
+    return min(60.0, 8 + len(text.split()) / 3)
 
 
 class SettingsWindow:
@@ -247,6 +352,8 @@ class SettingsWindow:
         if can_see:
             self._check(f, "Point at things on the screen", "point")
             self._check(f, "Show the floating button", "show_button")
+            self._check(f, "Use a small bar at the top when I talk", "show_bar")
+        self._check(f, "Listen for \u201cHey Glance\u201d. The microphone stays on, and only what you say after it is sent.", "listen")
         ttk.Label(f, text="Anything it should do in every answer").pack(anchor="w", pady=(12, 4))
         extra = text_box(f, 3)
         extra.insert("1.0", settings.extra)

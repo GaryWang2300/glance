@@ -28,6 +28,7 @@ from say import say
 TEMP = Path(tempfile.mkdtemp())
 GLANCE = str(Path(sys.executable).with_name("glance"))
 ACCENT = (0x6C, 0x8C, 0xFF)
+BACK = (0x17, 0x18, 0x1C)
 keyboard, mouse, failed, processes = Keyboard(), Mouse(), [], []
 
 
@@ -60,10 +61,12 @@ def close(a, b, by=24):
 
 
 class App:
-    def __init__(self, name, **env):
+    def __init__(self, name, settings=None, **env):
         self.home, self.out = TEMP / name, TEMP / f"{name}-claude"
         self.home.mkdir()
         self.out.mkdir()
+        if settings:
+            (self.home / "settings.json").write_text(json.dumps(settings))
         self.env = os.environ | {"GLANCE_HOME": str(self.home), "GLANCE_TEST_CLAUDE": json.dumps([sys.executable, str(HERE / "stand_in.py"), str(self.out)]),
                                  "ANTHROPIC_API_KEY": "must-not-arrive"} | env
         self.process = subprocess.Popen([GLANCE], env=self.env)
@@ -194,10 +197,64 @@ def main():
     check("a second copy won't start", again.returncode == 1, again)
     log = (app.home / "glance.log").read_text().lower()
     check("the log has no questions or answers", not any(word in log for word in ("why", "color", "square", "done")), log)
+    app.process.terminate()
+    app.process.wait()
+    hey_glance(title, app)
     if not WINDOWS:
-        app.process.terminate()
-        app.process.wait()
         wayland()
+
+
+def bar_shown():
+    """Whether Glance's dark bar is at the top middle of the screen."""
+    now = screen()
+    return sum(close(now.getpixel((now.width // 2 + dx, 30)), BACK, 3) for dx in range(-190, 190, 10)) > 15
+
+
+def hey_glance(title, before):
+    mic = TEMP / "mic.wav"
+    app = App("hey", {"listen": True}, GLANCE_TEST_MIC=str(mic))
+    log = app.home / "glance.log"
+    check("it starts listening", wait_for(lambda: "listening" in log.read_text(), 90), log.read_text())
+
+    def speak(words):
+        say(words, str(TEMP / "new.wav"))
+        (TEMP / "new.wav").replace(mic)
+
+    title()
+    time.sleep(0.6)
+    speak("Nice weather today. We could glance at the map later.")
+    time.sleep(8)
+    check("normal talk is ignored", not list(app.out.glob("*.message")) and not bar_shown())
+    speak("Hey Glance, what color is the square?")
+    check("the bar shows up", wait_for(bar_shown, 30))
+    sent, picture = app.message(0, 40)
+    check("Hey Glance sends your words", "color is the square" in sent["text"].lower() and "glance" not in sent["text"].lower(), sent)
+    check("with a picture of the window", picture is not None and 500 <= picture.width <= 560, picture and picture.size)
+    time.sleep(1.5)
+    screenshot("bar")
+    check("the answer is in the bar", bar_shown())
+    speak("Hey Glance, wait forever.")
+    second, picture = app.message(1, 40)
+    check("it changes course while the bar is up", "wait forever" in second["text"].lower(), second)
+    if picture:
+        dark = sum(n for n, c in picture.convert("RGB").getcolors(1 << 24) if close(c, BACK, 1))
+        check("the bar isn't in the picture", dark < 200, dark)
+    beat = app.out / "beat"
+    wait_for(beat.exists, 5)
+    screenshot("bar-busy")
+    size = lambda: beat.stat().st_size if beat.exists() else 0
+    speak("Hey Glance, stop.")
+
+    def still():
+        was = size()
+        time.sleep(1)
+        return 0 < was == size()
+
+    check("Hey Glance, stop really stops Claude", wait_for(still, 30), app.message(2, 0)[0])
+    words = log.read_text().lower()
+    check("the log has nothing you said", not any(w in words for w in ("color", "weather", "forever")), words)
+    app.process.terminate()
+    app.process.wait()
 
 
 def wayland():

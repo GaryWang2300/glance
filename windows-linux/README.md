@@ -8,9 +8,9 @@ This is a simpler, separate version of the [Mac app](../README.md). **It can't c
 
 ## Set it up on Windows
 
-1. Install Claude Code with [Anthropic's setup guide](https://code.claude.com/docs/en/setup). Use the PowerShell or CMD command there, not npm. Then run `claude` in a terminal and sign in.
+1. Install Claude Code with [Anthropic's setup guide](https://code.claude.com/docs/en/setup). Use the PowerShell or CMD command there, not npm. Then run `claude` in a terminal and sign in with your own Claude account.
 2. Install [Python](https://www.python.org/downloads/) 3.11 or later.
-3. On the [main page](https://github.com/GaryWang2300/glance), click **Code**, then **Download ZIP**, and extract it.
+3. [Download the ZIP file](https://github.com/GaryWang2300/glance/archive/refs/heads/windows-linux.zip) and extract it.
 4. Open the `windows-linux` folder, right-click an empty space, and choose **Open in Terminal**. Then run:
 
    ```powershell
@@ -23,7 +23,7 @@ This is a simpler, separate version of the [Mac app](../README.md). **It can't c
 
 These steps are for Ubuntu and Debian. Other systems have the same tools under similar names.
 
-1. Install Claude Code with [Anthropic's setup guide](https://code.claude.com/docs/en/setup). Then run `claude` in a terminal and sign in.
+1. Install Claude Code with [Anthropic's setup guide](https://code.claude.com/docs/en/setup). Then run `claude` in a terminal and sign in with your own Claude account.
 2. Install the tools Glance needs:
 
    ```sh
@@ -47,8 +47,10 @@ These steps are for Ubuntu and Debian. Other systems have the same tools under s
 | Get help with the window you're in | Click the star on the floating button, or press Ctrl+Alt+G |
 | Get help with part of the screen | Click the dashed square, or press Ctrl+Alt+R, and drag a box |
 | Talk | Hold the star, or hold **Hold to talk** in the chat, then let go |
+| Talk without touching anything | Turn on **Listen for “Hey Glance”** in Settings, then say “Hey Glance” and your question |
+| Change your mind | Say or type something new while it answers |
 | Ask more | Type in the chat and press Enter |
-| Stop an answer | Press Esc in the chat |
+| Stop an answer | Press Esc in the chat, or say “Hey Glance, stop” |
 | Move the floating button | Drag it |
 | Quit | Right-click the floating button |
 
@@ -60,7 +62,10 @@ In Settings you can change the AI, help style, shortcuts and the name it answers
 
 - Pictures and questions are sent to Anthropic, through Claude Code and your own Claude plan. They count toward your limits.
 - A picture is taken only when you ask. **It shows what is on the screen there, so a window covering part of yours is in it too.** You can see each picture in the chat.
+- Glance uses the Claude account you signed in to on your own computer. It has no account or key of its own.
 - Speech is turned into text on your computer. Only the text is sent.
+- “Hey Glance” is off until you turn it on. Then the microphone stays on, and what it hears stays on your computer until you say the name. After that, your question and a picture of your window are sent. Anyone in the room can use it.
+- It's built to stop listening while the computer is locked, but that hasn't been tested. On Linux it depends on your desktop. Turn it off if that matters to you.
 - Glance doesn't save pictures, sound or chats.
 
 AI makes mistakes, so check answers that matter.

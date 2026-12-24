@@ -61,6 +61,8 @@ class Windows:
             (self.u, "RegisterHotKey", w.BOOL, [w.HWND, ctypes.c_int, w.UINT, w.UINT]),
             (self.u, "GetMessageW", w.BOOL, [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]),
             (self.u, "PostThreadMessageW", w.BOOL, [w.DWORD, w.UINT, w.WPARAM, w.LPARAM]),
+            (self.u, "OpenInputDesktop", w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]),
+            (self.u, "CloseDesktop", w.BOOL, [w.HANDLE]),
             (self.d, "DwmGetWindowAttribute", ctypes.c_long, [w.HWND, w.DWORD, w.LPVOID, w.DWORD]),
             (self.k, "GetCurrentThreadId", w.DWORD, []),
             (self.k, "CreateMutexW", w.HANDLE, [w.LPVOID, w.BOOL, w.LPCWSTR]),
@@ -72,6 +74,13 @@ class Windows:
     def only_copy(self) -> bool:
         self.mutex = self.k.CreateMutexW(None, False, "GlanceHelper")
         return self.c.get_last_error() != 183  # already exists
+
+    def locked(self) -> bool:
+        """While the lock screen is up, apps can't open the desktop that gets your keys."""
+        desktop = self.u.OpenInputDesktop(0, False, 0x0100)
+        if desktop:
+            self.u.CloseDesktop(desktop)
+        return not desktop
 
     def front_window(self) -> int | None:
         """None if it's the desktop, the taskbar or Glance itself."""
@@ -146,6 +155,9 @@ class X11:
 
     def only_copy(self) -> bool:
         return lock_file()
+
+    def locked(self) -> bool:
+        return session_locked()
 
     def _property(self, window, name):
         from Xlib import X
@@ -251,6 +263,9 @@ class Wayland:
     def only_copy(self) -> bool:
         return lock_file()
 
+    def locked(self) -> bool:
+        return session_locked()
+
     def front_window(self):
         return None
 
@@ -269,6 +284,18 @@ class Wayland:
         if r.returncode or not r.stdout:
             raise OSError("There's no copied picture. Take a screenshot with your system's tool and copy it, then try again.")
         return Image.open(io.BytesIO(r.stdout))
+
+
+def session_locked() -> bool:
+    """What the desktop tells Linux about its lock screen. False if it doesn't say."""
+    session = os.environ.get("XDG_SESSION_ID")
+    if not session or not shutil.which("loginctl"):
+        return False
+    try:
+        r = subprocess.run(["loginctl", "show-session", session, "-p", "LockedHint", "--value"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.stdout.strip() == "yes"
 
 
 def lock_file() -> bool:

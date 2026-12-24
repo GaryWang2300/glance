@@ -21,6 +21,8 @@ class Settings:
     new_chat_each_time: bool = True
     point: bool = True
     show_button: bool = True
+    listen: bool = False  # an open microphone should be someone's own choice
+    show_bar: bool = True
     button_spot: list = field(default_factory=list)
     window_shortcut: str = "Ctrl+Alt+G"
     area_shortcut: str = "Ctrl+Alt+R"

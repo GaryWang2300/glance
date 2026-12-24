@@ -1,5 +1,6 @@
 """English speech recognition on this computer. The network is used only to download the model once."""
 import os
+import threading
 
 # The libraries' own usage reporting is switched off before they load.
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -15,9 +16,13 @@ RATE = 16000
 
 class SpeechEngine:
     def __init__(self):
-        self._model = None
+        self._model, self._one = None, threading.RLock()  # one thing at a time
 
     def load(self, status=lambda text: None):
+        with self._one:
+            self._load(status)
+
+    def _load(self, status):
         if self._model is not None:
             return
         import onnx_asr
@@ -41,8 +46,9 @@ class SpeechEngine:
     def transcribe(self, samples: np.ndarray, rate: int = RATE) -> str:
         if len(samples) < 0.3 * rate:
             return ""
-        self.load()
-        parts = [self._model.recognize(p, sample_rate=rate).strip() for p in split(samples, rate)]
+        with self._one:
+            self.load()
+            parts = [self._model.recognize(p, sample_rate=rate).strip() for p in split(samples, rate)]
         return " ".join(p for p in parts if p)
 
 

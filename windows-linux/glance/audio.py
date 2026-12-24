@@ -1,4 +1,4 @@
-"""Records into memory only. The microphone is open only while you hold to talk."""
+"""Records into memory only, while you hold to talk. Listening for "Hey Glance" is in ears.py."""
 import os
 import threading
 import wave
@@ -6,6 +6,21 @@ import wave
 import numpy as np
 
 from .speech import RATE
+
+
+def open_stream(receive):
+    """The microphone, not started yet, and its rate. receive(samples) is called from another thread."""
+    import sounddevice as sd
+
+    def pass_on(data, frames, when, status):
+        receive(data[:, 0].copy())
+
+    try:
+        return sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=pass_on), RATE
+    except sd.PortAudioError:
+        # Some microphones only work at their own rate. The speech library converts it.
+        rate = int(sd.query_devices(kind="input")["default_samplerate"])
+        return sd.InputStream(samplerate=rate, channels=1, dtype="float32", callback=pass_on), rate
 
 
 class Recorder:
@@ -18,23 +33,15 @@ class Recorder:
         if os.environ.get("GLANCE_TEST_WAV"):  # the automated tests have no microphone
             on_listening()
             return
-        import sounddevice as sd
-
         heard, pieces = self._heard, self._pieces
 
-        def receive(data, frames, when, status):
-            pieces.append(data[:, 0].copy())
+        def receive(piece):
+            pieces.append(piece)
             if not heard.is_set():
                 heard.set()
                 on_listening()
 
-        try:
-            self._rate = RATE
-            self._stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", callback=receive)
-        except sd.PortAudioError:
-            # Some microphones only work at their own rate. The speech library converts it.
-            self._rate = int(sd.query_devices(kind="input")["default_samplerate"])
-            self._stream = sd.InputStream(samplerate=self._rate, channels=1, dtype="float32", callback=receive)
+        self._stream, self._rate = open_stream(receive)
         self._stream.start()
 
     def stop(self) -> tuple[np.ndarray, int]:

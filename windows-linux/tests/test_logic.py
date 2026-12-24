@@ -4,11 +4,13 @@ import os
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from glance import claude
 from glance import settings as st
 from glance.chat import Chat, system_prompt
+from glance.ears import Ears, is_stop, wake_words
 from glance.text import Pointer, blocks, find_pointer, hide_pointer, inline, strip_name
 
 
@@ -93,6 +95,54 @@ def test_pointer():
     ("Who was Athena?", "Who was Athena?"), ("Athenaeum hours", "Athenaeum hours")])
 def test_name(said, want):
     assert strip_name(said, "Athena") == want
+
+
+# Hey Glance
+
+@pytest.mark.parametrize("said,want", [
+    ("Hey Glance, open Notes.", "open Notes."), ("Hey glans what's this?", "what's this?"), ("Okay, Athena. Help me", "Help me"), ("Hey Glance.", ""),
+    ("Hey glounce, stop", "stop"), ("He glanced, what is this?", "what is this?"), ("So anyway. Hey Glance, help", "help"),
+    ("He glanced at it", None), ("At a glance it's fine", None), ("Glance at this", None), ("Hey, take a glance", None), ("They glance", None), ("Hey Glen, hi", None)])
+def test_wake(said, want):
+    assert wake_words(said, "Athena") == want
+
+
+def test_stop():
+    assert is_stop("Stop.") and is_stop("Never mind") and not is_stop("stop the music")
+
+
+def listen(parts, texts, behind=False):
+    """Plays (loud, seconds) parts to the ears. Each check of the sound gets the next text."""
+    log, texts = [], iter(texts)
+
+    def transcribe(samples, rate):
+        log.append("check")
+        return next(texts)
+
+    ears = Ears(transcribe, lambda: "Athena", lambda: log.append("wake"), lambda w: log.append(("words", w)), behind=lambda: behind)
+    noise = np.random.default_rng(1)
+    for loud, seconds in parts:
+        sound = noise.uniform(-0.001, 0.001, int(seconds * 16000)) + (0.2 * np.sin(np.arange(int(seconds * 16000)) * 0.1) if loud else 0)
+        for i in range(0, len(sound), 1600):
+            ears.hear(sound[i:i + 1600].astype(np.float32))
+    return log
+
+
+def test_ears():
+    assert listen([(0, 5)], []) == []  # silence costs nothing
+    assert listen([(0, 1), (1, 1), (0, 2)], ["Nice weather."]) == ["check"]
+    assert listen([(0, 1), (1, 1.2), (0, 2)], ["Hey Glance, help", "Hey Glance, help me."]) == ["check", "wake", "check", ("words", "help me.")]
+    # The name first, then a pause, then the question
+    assert listen([(0, 1), (1, 0.6), (0, 2.5), (1, 1), (0, 2)], ["Hey Glance.", "Hey Glance. What is this?"]) == ["check", "wake", "check", ("words", "What is this?")]
+    # The name spelled another way the second time
+    assert listen([(0, 1), (1, 1.2), (0, 2)], ["Hey Glance, help", "Hey Glen, help me."])[-1] == ("words", "help me.")
+    assert listen([(0, 1), (1, 0.6), (0, 9)], ["Hey Glance."]) == ["check", "wake", ("words", "")]
+    # A slow computer checks only at pauses
+    assert listen([(0, 1), (1, 1.2), (1, 3), (0, 2)], ["Long talk."], behind=True) == ["check"]
+
+
+def test_microphone_starts_off():
+    assert st.Settings().listen is False
 
 
 # The conversation, with a pretend Claude
