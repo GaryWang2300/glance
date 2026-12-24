@@ -607,8 +607,10 @@ class Highlighter:
 
         if self.display is None:
             self.display = display.Display()
-        for number in {int(w.frame(), 16), w.winfo_id()}:
-            window = self.display.create_resource_object("window", number)
+        inside = self.display.create_resource_object("window", w.winfo_id())
+        tree = inside.query_tree()
+        # Tk puts each window in an invisible outer one, which would still catch the clicks.
+        for window in [inside] + ([tree.parent] if tree.parent != tree.root else []):
             if shape is not None:
                 window.shape_rectangles(sh.SO.Set, sh.SK.Bounding, X.Unsorted, 0, 0, shape)
             window.shape_rectangles(sh.SO.Set, sh.SK.Input, X.Unsorted, 0, 0, [])

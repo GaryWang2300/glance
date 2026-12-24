@@ -145,7 +145,7 @@ def main():
     count = len(target()["clicks"])
     click(x - 5, y + h // 2)
     check("clicks go through the drawing", wait_for(lambda: len(target()["clicks"]) > count, 3), target()["clicks"])
-    click(min(screen().width - 480 + 200, 1000), (screen().height - 700) // 2 + 400)  # back to the chat
+    click(min(screen().width - 480 + 200, 1000), (screen().height - 700) // 2 + 540)  # back to typing in the chat
     time.sleep(0.5)
 
     # Follow-ups. The chat has the keyboard now.
