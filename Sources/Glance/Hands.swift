@@ -117,7 +117,11 @@ import Carbon.HIToolbox
             clicksThrough(false)
         case .type: guard await Control.type(a.text ?? "", in: app) else { throw StepFailure("The text didn't appear in the box.") }
         case .key: if let (code, flags) = Action.parse(keys: a.keys ?? "") { Control.press(code, flags) } else { throw StepFailure("Unknown keys.") }
-        case .scroll: Control.scroll(a.direction ?? "down", at: spot(a, shot))
+        case .scroll:
+            clicksThrough(true)
+            Control.scroll(a.direction ?? "down", at: spot(a, shot))
+            await Control.pause(100)
+            clicksThrough(false)
         case .look: least = 0; most = 0
         }
         guard picture else { await Control.pause(40); return nil }

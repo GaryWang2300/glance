@@ -14,6 +14,7 @@ import SwiftUI
         if group == "live" { await live() }
         if group == "livejob" { await liveJob() }
         if group == "panel" { await panel() }
+        if group == "bar" { await topBar() }
         if group == "voice" { await voice() }
         if group == "wake" { await wake() }
         if group == "all" { rules(); await job(); await groups(); await redirects() }
@@ -169,6 +170,8 @@ import SwiftUI
         let area = CGRect(x: 0, y: 0, width: 1000, height: 800), big = CGSize(width: 400, height: 540)
         check("pulls out on the left", Place.pulled(.left, size: big, y: 0.5, area: area), CGRect(x: 12, y: 130, width: 400, height: 540))
         check("pulls out on the right", Place.pulled(.right, size: big, y: 1, area: area), CGRect(x: 588, y: 248, width: 400, height: 540))
+        check("bar at the top middle", TopBar.frame(height: 100, in: area), CGRect(x: 280, y: 692, width: 440, height: 100))
+        check("time to read", [TopBar.readingTime("ok") < 9, TopBar.readingTime(String(repeating: "a ", count: 60)) > 25, TopBar.readingTime(String(repeating: "a ", count: 999)) == 60], [true, true, true])
         check("tab on the edge", Place.tab(.right, y: 0.5, area: area, chat: nil), CGRect(x: 980, y: 366, width: 20, height: 68))
         check("tab on the chat", Place.tab(.left, y: 0.5, area: area, chat: CGRect(x: 12, y: 130, width: 400, height: 540)), CGRect(x: 412, y: 366, width: 20, height: 68))
         func judge(_ json: String, app: String? = "com.apple.Notes", seen: String = "Item", role: String = "AXButton", selected: Bool = false, secure: Bool = false, policy: AskFirst = .risky) -> String {
@@ -449,6 +452,16 @@ import SwiftUI
         }
         chat.perform = { try await hands.perform($0, $1, picture: $2) }
         chat.look = { await hands.look() }
+        // The bar sits right on top of the first box, so this also shows that steps reach what's under it.
+        let bar = TopBar(chat: chat, store: store, open: {})
+        hands.clicksThrough = { bar.panel.ignoresMouseEvents = $0 }
+        hands.letGo = { if bar.panel.isKeyWindow { bar.panel.orderOut(nil); bar.panel.orderFrontRegardless() } }
+        if let v = read()["at Name"]?.split(separator: ",").compactMap({ Double($0) }), v.count == 2 {
+            bar.fixed = CGPoint(x: v[0], y: v[1])
+            bar.show(typing: false)
+            check("the bar covers the first box", bar.panel.frame.contains(CGPoint(x: v[0], y: v[1])), true)
+        }
+        defer { bar.hide() }
         let board = NSPasteboard.general, mine = (board.pasteboardItems ?? []).map { i in Dictionary(uniqueKeysWithValues: i.types.compactMap { t in i.data(forType: t).map { (t, $0) } }) }
         board.clearContents(); board.setString("my own clipboard", forType: .string)
         guard let shot = await hands.look() else { check("picture of the form", false, true); return }
@@ -528,6 +541,39 @@ import SwiftUI
         try? await Task.sleep(for: .milliseconds(200))
         check("typing works", chat.draft, "h")
         p.orderOut(nil)
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// Shows the real bar for a few seconds.
+    private static func topBar() async {
+        NSApp.setActivationPolicy(.accessory)
+        let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
+        var fake: Fake!, opened = 0
+        chat.makeSession = { _, _, e in fake = Fake(e); return fake }
+        let bar = TopBar(chat: chat, store: store, open: { opened += 1 })
+        func nap(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        bar.show(typing: false)
+        await nap(0.5)
+        let small = bar.panel.frame, area = bar.panel.screen?.visibleFrame ?? .zero
+        check("at the top middle", abs(small.midX - area.midX) <= 1 && abs(small.maxY - (area.maxY - 8)) <= 1, true)
+        check("leaves the keyboard alone", bar.panel.isKeyWindow, false)
+        chat.heard("question", shot: nil, fresh: false)
+        fake.event(.text((1...30).map { "\($0). A line of the answer" }.joined(separator: "\n"))); fake.event(.done)
+        await nap(0.6)
+        let big = bar.panel.frame
+        check("grows for an answer, but not too far", big.height > small.height + 150 && big.height < 360, true)
+        check("stays at the top", abs(big.maxY - small.maxY) <= 1, true)
+        chat.reset()
+        await nap(0.6)
+        check("shrinks again", abs(bar.panel.frame.height - small.height) <= 2, true)
+        await nap(9)
+        check("leaves by itself", bar.isVisible, false)
+        chat.heard("work", shot: nil, fresh: false)
+        bar.show(typing: false)
+        await nap(10)
+        check("stays while it works", bar.isVisible, true)
+        chat.reset()
+        bar.hide()
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
@@ -666,6 +712,21 @@ import SwiftUI
         chat.draft = "Actually, use Cambridge"
         fake.event(.text("Filling in the form.\n" + click("Name") + type("Sam"))); fake.event(.done)
         save("paused", size, dark: false, ChatView(chat: chat, store: store))
+        chat.draft = ""
+        func bar(_ name: String, dark: Bool = false) { save("bar-" + name, CGSize(width: 480, height: 340), dark: dark, BarView(chat: chat, store: store).padding(20).frame(width: 480, height: 340, alignment: .top).background(Color.teal.opacity(0.4))) }
+        bar("paused")
+        chat.reset()
+        bar("empty")
+        (chat.listening, chat.handsFree) = (true, true); bar("listening", dark: true); chat.listening = false
+        chat.heard("Fill in the form", shot: nil, fresh: true)
+        bar("thinking")
+        chat.judge = { _, _ in .ask("This button could send, delete, buy or agree to something.", seen: "Send") }
+        fake.event(.text("Ready.\n" + click("Send"))); fake.event(.done)
+        bar("asks")
+        chat.reset()
+        chat.heard("What is x?", shot: nil, fresh: true)
+        fake.event(.text("**x = 6**\n\n1. Subtract 7 from both sides: 3x = 18\n2. Divide both sides by 3: x = 6")); fake.event(.done)
+        bar("answer"); bar("answer-dark", dark: true)
         save("button", nil, dark: false, ButtonFace(s: store.settings).background(.gray))
         save("tab", nil, dark: false, HStack(spacing: 20) { TabFace(s: store.settings); TabFace(s: store.settings, out: true) }.padding(10).background(.gray))
         var flat = store.settings; flat.buttonVertical = false; flat.accent = "#FFD166"

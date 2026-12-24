@@ -79,6 +79,8 @@ struct Settings: Codable, Equatable {
     // Menu bar
     var showMenuIcon = true
     var menuIcon = "sparkles"
+    /// Talking uses the slim bar at the top of the screen instead of the chat window.
+    var showBar = true
     // Chat window
     var place = ChatPlace.beside
     var chatWidth = 400.0

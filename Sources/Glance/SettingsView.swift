@@ -183,6 +183,10 @@ struct SettingsView: View {
 
     @ViewBuilder private var window: some View {
         Section {
+            Toggle("Use the bar at the top when I talk", isOn: $store.settings.showBar)
+            note("A slim bar shows what it hears, does and asks, then leaves by itself. The full chat is one click away.")
+        }
+        Section {
             Picker("Opens", selection: $store.settings.place) { ForEach(ChatPlace.allCases) { Text($0.title).tag($0) } }
             slider("Width", $store.settings.chatWidth, 320...900)
             if ![.left, .right].contains(store.settings.place) { slider("Height", $store.settings.chatHeight, 320...1400) }

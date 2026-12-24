@@ -11,6 +11,7 @@ import SwiftUI
     private let hotkeys = Hotkeys(), picker = AreaPicker(), highlighter = Highlighter()
     private var button: FloatingButton!
     private var tab: EdgeTab!
+    private var bar: TopBar!
     /// The chat was pulled out with the tab, so it sits at that side.
     private var pulled = false, pulling = 0.0
     private var item: NSStatusItem!
@@ -39,11 +40,13 @@ import SwiftUI
         menu.delegate = self
         item.menu = menu
         makePanel()
+        bar = TopBar(chat: chat, store: store, open: { [weak self] in self?.showChat() })
         chat.onPoint = { [weak self] in self?.point($0, $1) }
         hands.front = { [weak self] in self?.lastApp }
-        hands.letGo = { [weak self] in if let p = self?.panel, p.isKeyWindow { p.orderOut(nil); p.orderFrontRegardless() } }
+        hands.letGo = { [weak self] in for p in [self?.panel, self?.bar.panel] { if let p, p.isKeyWindow { p.orderOut(nil); p.orderFrontRegardless() } } }
         hands.clicksThrough = { [weak self] on in
             self?.panel.ignoresMouseEvents = on
+            self?.bar.panel.ignoresMouseEvents = on
             self?.button.letClicksThrough(on)
             self?.tab.letClicksThrough(on)
         }
@@ -53,7 +56,7 @@ import SwiftUI
         chat.judge = { [hands] in hands.judge($0, $1) }
         chat.perform = { [hands] in try await hands.perform($0, $1, picture: $2) }
         chat.look = { [hands] in await hands.look() }
-        chat.$approval.receive(on: RunLoop.main).sink { [weak self] in if $0 != nil { self?.panel.orderFrontRegardless() } }.store(in: &bag)
+        chat.$approval.receive(on: RunLoop.main).sink { [weak self] in if $0 != nil, let self { bar.isVisible || (store.settings.showBar && !panel.isVisible) ? bar.show(typing: false) : panel.orderFrontRegardless() } }.store(in: &bag)
         button = FloatingButton(store: store, chat: chat, window: { [weak self] in self?.lookAtWindow() }, area: { [weak self] in self?.lookAtArea() },
                                 talk: { [weak self] in self?.talk($0) }, menu: { [weak self] in let m = NSMenu(); self?.fill(m); return m })
         tab = EdgeTab(store: store, toggle: { [weak self] in self?.toggleTab() }, pull: { [weak self] in self?.pull($0) })
@@ -76,7 +79,7 @@ import SwiftUI
             .debounce(for: .seconds(1), scheduler: RunLoop.main).sink { [weak self] _ in self?.listen() }.store(in: &bag)
         // Esc twice stops an answer; Esc twice again closes the window.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == 53, e.window === panel else { return e }
+            guard let self, e.keyCode == 53, e.window === panel || e.window === bar.panel else { return e }
             escape(e, closes: true)
             return nil
         }
@@ -151,7 +154,7 @@ import SwiftUI
         let quick = e.timestamp - lastEsc < 1
         lastEsc = quick ? 0 : e.timestamp
         highlighter.clear()
-        if quick { if chat.busy { chat.stop() } else if closes { hideChat() } }
+        if quick { if chat.busy { chat.stop() } else if closes { bar.panel.isKeyWindow ? bar.hide() : hideChat() } }
     }
 
     // MARK: Talking
@@ -187,15 +190,15 @@ import SwiftUI
         chat.handsFree = true
         chat.listening = true
         chat.hold = true
-        wasOpen = panel.isVisible
-        showChat(typing: false)
+        wasOpen = isOpen
+        present()
     }
 
     private func told(_ words: String) {
         chat.listening = false
         defer { chat.hold = false }
-        guard !words.isEmpty else { if !wasOpen, !chat.busy { hideChat() }; return }
-        if Wake.isStop(words) { chat.busy ? chat.stop() : hideChat(); return }
+        guard !words.isEmpty else { if !wasOpen, !chat.busy { putAway() }; return }
+        if Wake.isStop(words) { chat.busy ? chat.stop() : putAway(); return }
         let app = lastApp, fresh = !wasOpen
         guard !chat.busy else { chat.heard(words, shot: nil, fresh: false); return }
         Task {
@@ -230,7 +233,7 @@ import SwiftUI
     private func finishTalking() {
         guard talking != nil else { return }
         talking = nil
-        let app = lastApp, fresh = !panel.isVisible
+        let app = lastApp, fresh = !isOpen
         Task {
             defer { chat.hold = false }
             let samples = await recorder.stop()
@@ -240,12 +243,17 @@ import SwiftUI
                 guard !words.isEmpty else { say("I didn't hear anything. Hold, speak, then let go."); return }
                 let shot = Capture.allowed && !chat.busy ? try? await Capture.window(of: app) : nil
                 chat.heard(words, shot: shot, fresh: fresh)
-                showChat(typing: false)
+                present()
             } catch { say("I couldn't turn that into words: \(error.localizedDescription)") }
         }
     }
 
-    private func say(_ text: String) { chat.notice = text; showChat(typing: false) }
+    private func say(_ text: String) { chat.notice = text; present() }
+
+    // Talking uses the bar, unless the full chat is already open.
+    private var isOpen: Bool { panel.isVisible || bar.isVisible }
+    private func present() { store.settings.showBar && !panel.isVisible ? bar.show(typing: false) : showChat(typing: false) }
+    private func putAway() { bar.hide(); hideChat() }
 
     // MARK: Chat window
 
@@ -294,6 +302,7 @@ import SwiftUI
     private func slide(from start: Double?) {
         guard let goal = pulledFrame() else { return }
         if let start { panel.alphaValue = 0; panel.setFrame(goal.offsetBy(dx: store.settings.tabSide == .left ? -start : start, dy: 0), display: true) }
+        bar.hide()
         panel.orderFrontRegardless()
         panel.makeKey()
         NSAnimationContext.runAnimationGroup { c in
@@ -315,6 +324,7 @@ import SwiftUI
     }
 
     func showChat(typing: Bool = true) {
+        bar.hide()
         if !panel.isVisible { place() }
         panel.orderFrontRegardless()
         if typing { panel.makeKey() }
@@ -333,6 +343,8 @@ import SwiftUI
         item.isVisible = s.showMenuIcon
         item.button?.image = NSImage(systemSymbolName: s.menuIcon, accessibilityDescription: "Glance") ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Glance")
         panel.appearance = s.theme == .system ? nil : NSAppearance(named: s.theme == .dark ? .darkAqua : .aqua)
+        bar.panel.appearance = panel.appearance
+        if !s.showBar { bar.hide() }
         guard let old, panel.isVisible, !panel.inLiveResize else { return }
         if pulled, !s.showTab { pulled = false; tab.chat = nil; place() }
         else if pulled, (old.tabSide, old.tabSpot) != (s.tabSide, s.tabSpot) { place() }

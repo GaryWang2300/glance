@@ -12,6 +12,7 @@ A small Mac helper that looks at your screen when you ask, and helps with the pr
 | Get help with part of the screen | Click the second button and drag a box, or press ⌥⌘R |
 | Talk | Hold the floating button or ⌥⌘A, then let go |
 | Talk without touching anything | Turn on **Listen for “Hey Glance”** in Settings, then say “Hey Glance” and what you want |
+| See what it hears and does | Look at the small bar at the top of the screen. It leaves by itself, and one button opens the full chat |
 | Change course while it works | Type or say something new. It drops the steps it had left and remembers the job. |
 | Type a question | Click the Dock icon, or pull out the tab on the side of the screen |
 | Stop | Press Esc twice, or say “Hey Glance, stop” |
@@ -22,6 +23,7 @@ To install it, see [How to set it up](#how-to-set-it-up) at the bottom.
 
 ## Privacy
 
+- Glance uses the Claude account you signed in to on your own Mac. It has no account or key of its own, and nobody else's is involved.
 - Pictures of your screen and your words are sent to Anthropic, through Claude Code. While Glance does a job for you, it takes a new picture after each step.
 - Speech is turned into text on your Mac. The first time you talk, the speech model is downloaded from Hugging Face.
 - “Hey Glance” is off until you turn it on. Then the microphone stays on, and what it hears stays on your Mac until you say the name. After that, your request and a picture of your window are sent. It's built to stop listening while the Mac is locked, and your Mac won't go to sleep by itself while it listens.
@@ -50,7 +52,7 @@ There is no ready-made download. You build it on your own Mac, which takes a few
 **You need:** a Mac with macOS 26 or later. It has only been tested on one Apple silicon Mac with macOS 27.
 
 1. **Get Apple's build tools.** Install Xcode 26 or later from the App Store and open it once. Command Line Tools also work if they include a macOS 26 SDK.
-2. **Get Claude Code.** Follow [Anthropic's setup guide](https://code.claude.com/docs/en/setup), then run `claude` in Terminal and sign in. Glance runs Claude Code for every answer, so your use counts toward your own limits.
+2. **Get Claude Code.** Follow [Anthropic's setup guide](https://code.claude.com/docs/en/setup), then run `claude` in Terminal and sign in with your own Claude account. Glance runs Claude Code for every answer, so your use counts toward your own limits.
 3. **Download Glance.** On this page, click **Code**, then **Download ZIP**, and open the ZIP.
 4. **Build it.** In Terminal, type `cd ` with a space after it, drag the Glance folder into the window and press Return. Then run:
 
