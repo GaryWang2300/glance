@@ -15,6 +15,10 @@ SOUNDS_LIKE = "gl(?:a|o|ou|au)n(?:ce|ces|s|se|ds|ts|tz|z)"
 STOPS = {"stop", "stop it", "stop that", "cancel", "cancel that", "never mind", "nevermind"}
 
 
+CLEARS = {"clear", "clear it", "clear that", "clear this", "clear the screen", "clear the drawings", "clear the drawing", "hide that", "hide it", "hide the drawings",
+          "erase that", "erase it"}
+
+
 def find_wake(text: str, name: str) -> re.Match | None:
     names = SOUNDS_LIKE + (f"|{re.escape(name.strip())}" if name.strip() else "")
     # Some accents come out as "He glanced," so that counts too, but only as the first words and with the pause after it.
@@ -29,6 +33,11 @@ def wake_words(text: str, name: str) -> str | None:
 
 def is_stop(words: str) -> bool:
     return words.lower().strip(" \t\n.,!?;:") in STOPS
+
+
+def is_clear(words: str) -> bool:
+    """Asks to take the drawings away."""
+    return words.lower().strip(" \t\n.,!?;:") in CLEARS
 
 
 class Ears:

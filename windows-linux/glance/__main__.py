@@ -13,7 +13,7 @@ from . import settings as st
 from . import system as sy
 from .audio import Recorder
 from .chat import Chat
-from .ears import OpenMic, is_stop, wake_words
+from .ears import OpenMic, is_clear, is_stop, wake_words
 from .settings import log
 from .speech import SpeechEngine
 from .text import strip_name
@@ -39,7 +39,7 @@ class Glance:
         self.root.report_callback_exception = log_error
         prepare(self.root)
         buttons = Buttons(self)
-        self.chat = Chat(self.settings, self.make_session, self.changed, self.point)
+        self.chat = Chat(self.settings, self.make_session, self.changed, self.draw, system.can_see)
         self.window_ui = ChatWindow(self.root, self.chat, buttons, system.can_see)
         self.settings_ui = None
         self.bar = Bar(self.root, self.chat, buttons) if system.can_see else None
@@ -68,6 +68,8 @@ class Glance:
     def watch(self):
         """Remembers which window you were in, because clicking Glance can bring its own to the front."""
         if window := self.system.front_window():
+            if window != self.last_window and self.box:
+                self.box.clear()
             self.last_window = window
         self.root.after(200, self.watch)
 
@@ -94,6 +96,9 @@ class Glance:
         return claude.ClaudeSession(model, system, lambda e: self.events.put((on_event, (e,))))
 
     def changed(self):
+        if self.chat.busy and self.box and self.box.windows:
+            self.box.clear()
+            self.bar.avoid = []
         self.window_ui.changed()
         if self.bar:
             self.bar.changed()
@@ -260,11 +265,14 @@ class Glance:
         self.window_ui.notice = ""
         self.chat.received(shot)
 
-    def point(self, shot, pointer):
-        # Windows move, so ask where this one is now.
-        frame = self.system.frame(shot.window) if shot.window else shot.frame
-        if frame and self.box:
-            self.box.show(pointer.on_screen(frame), pointer.label)
+    def draw(self, shot, marks):
+        # Windows move, so keep asking where this one is. After a change of size, things aren't where they were.
+        frame = lambda: self.system.frame(shot.window) if shot.window else shot.frame
+        now = frame()
+        if self.box and now and shot.frame and now[2:] == shot.frame[2:]:
+            self.box.draw(marks, self.system.screen(), 12 + 5 * len(marks), frame)
+            self.bar.avoid = list(self.box.covered)
+            self.bar.changed()
 
     # Talking
 
@@ -357,6 +365,11 @@ class Glance:
             return
         self.waking = False
         self.show_listening(None)
+        if self.box and self.box.windows and is_clear(words):
+            self.box.clear()
+            if not self.was_open:
+                self.bar.close()
+            return
         if is_stop(words) or not words:
             if words and self.chat.busy:
                 self.chat.stop()

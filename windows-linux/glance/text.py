@@ -1,41 +1,14 @@
-"""Reads the parts of an answer: Markdown, and the line that says where to point. Also takes the name off spoken words."""
+"""Reads the Markdown in an answer. Also takes the name off spoken words."""
 import re
-from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
-class Pointer:
-    """A spot in the picture, as fractions of its width and height from the top left."""
-    left: float
-    top: float
-    right: float
-    bottom: float
-    label: str
-
-    def on_screen(self, frame: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-        """Left, top, width and height, inside a frame given the same way."""
-        x, y, w, h = frame
-        return (round(x + self.left * w), round(y + self.top * h), round((self.right - self.left) * w), round((self.bottom - self.top) * h))
+HIDDEN = ("POINT:", "DRAW:", "DO:")
 
 
-def find_pointer(text: str) -> Pointer | None:
-    line = next((x for x in reversed(text.split("\n")) if x.startswith("POINT:")), None)
-    if line is None:
-        return None
-    parts = [p.strip() for p in line[6:].split(",", 4)]
-    try:
-        n = [float(p) for p in parts[:4]]
-    except ValueError:
-        return None
-    if len(n) != 4 or not all(0 <= v <= 1000 for v in n) or n[2] <= n[0] or n[3] <= n[1]:
-        return None
-    return Pointer(*(v / 1000 for v in n), parts[4][:60] if len(parts) > 4 else "")
-
-
-def hide_pointer(text: str) -> str:
-    """The answer without its POINT line, including one that is still being written."""
-    lines = [x for x in text.split("\n") if not x.startswith(("POINT:", "DO:"))]
-    if lines and len(lines[-1]) >= 2 and ("POINT:".startswith(lines[-1]) or "DO:".startswith(lines[-1])):
+def hide_marks(text: str) -> str:
+    """The answer without its drawing lines, including one that is still being written."""
+    lines = [x for x in text.split("\n") if not x.startswith(HIDDEN)]
+    if lines and len(lines[-1]) >= 2 and any(h.startswith(lines[-1]) for h in HIDDEN):
         lines.pop()
     return "\n".join(lines).strip()
 

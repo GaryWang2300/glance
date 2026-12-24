@@ -139,6 +139,15 @@ def main():
     missing = [s for s, spots in sides.items() if not any(close(now.getpixel(p), ACCENT) for p in spots)]
     check("the box is drawn around the right spot", not missing, f"missing sides: {missing}")
 
+    window = now.crop((62, 80, 578, 380))
+    lower = [(a, b) for a in range(300, 516) for b in range(150, 300) if close(window.getpixel((a, b)), ACCENT)]
+    check("an arrow is drawn too", len(lower) > 150, len(lower))
+    count = len(target()["clicks"])
+    click(x - 5, y + h // 2)
+    check("clicks go through the drawing", wait_for(lambda: len(target()["clicks"]) > count, 3), target()["clicks"])
+    click(min(screen().width - 480 + 200, 1000), (screen().height - 700) // 2 + 400)  # back to the chat
+    time.sleep(0.5)
+
     # Follow-ups. The chat has the keyboard now.
     keyboard.type("why")
     keyboard.tap(Key.enter)

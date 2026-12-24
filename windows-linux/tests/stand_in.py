@@ -38,7 +38,8 @@ for line in sys.stdin.buffer:
             box = Image.composite(only, Image.new("L", image.size), red[0]).getbbox()
             if box:
                 place = [box[0] / image.width, box[1] / image.height, box[2] / image.width, box[3] / image.height]
-                answer += "\nPOINT: " + ", ".join(f"{v * 1000:.1f}" for v in place) + ", red patch"
+                answer += "\nDRAW: box, " + ", ".join(f"{v * 1000:.1f}" for v in place) + ", red patch"
+                answer += f"\nDRAW: arrow, 900, 920, {place[2] * 1000 + 20:.1f}, {place[3] * 1000 + 30:.1f}, look here"
     text = parts[-1]["text"]
     temp = out / "new"
     temp.write_text(json.dumps({"text": text, "pid": os.getpid()}), encoding="utf-8")

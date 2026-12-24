@@ -49,6 +49,7 @@ These steps are for Ubuntu and Debian. Other systems have the same tools under s
 | Talk | Hold the star, or hold **Hold to talk** in the chat, then let go |
 | Talk without touching anything | Turn on **Listen for “Hey Glance”** in Settings, then say “Hey Glance” and your question |
 | Change your mind | Say or type something new while it answers |
+| See it on your screen | Ask it to circle, point or show you where. Clicks pass through the drawings. Say “Hey Glance, clear” to remove them |
 | Ask more | Type in the chat and press Enter |
 | Stop an answer | Press Esc in the chat, or say “Hey Glance, stop” |
 | Move the floating button | Drag it |

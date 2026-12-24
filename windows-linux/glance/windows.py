@@ -4,12 +4,14 @@ import time
 import tkinter as tk
 from tkinter import font, ttk
 
+from .drawing import picture, place, rows, touch
 from .settings import MODELS, STYLES
-from .text import blocks, hide_pointer, inline
+from .text import blocks, hide_marks, inline
 
 BACK, FIELD, LINE, TEXT, SOFT, ACCENT, INK = "#17181C", "#24262C", "#3A3D46", "#F2F2F4", "#A9ADB8", "#6C8CFF", "#0E1016"
 WINDOWS = sys.platform == "win32"
 OFFSCREEN = -20000
+KEY = "#010203"  # Windows leaves out dots of this color
 
 
 def prepare(root) -> None:
@@ -45,6 +47,19 @@ def move(w, place: str) -> None:
     w.update_idletasks()
 
 
+def style(w, extra: int) -> None:
+    """Adds to a window's extended style. Windows only."""
+    import ctypes
+    from ctypes import wintypes as t
+
+    u = ctypes.WinDLL("user32")
+    u.GetParent.restype, u.GetParent.argtypes = t.HWND, [t.HWND]
+    u.GetWindowLongPtrW.restype, u.GetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [t.HWND, ctypes.c_int]
+    u.SetWindowLongPtrW.restype, u.SetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [t.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    window = u.GetParent(w.winfo_id())
+    u.SetWindowLongPtrW(window, -20, u.GetWindowLongPtrW(window, -20) | extra)
+
+
 def bare(root, **options) -> tk.Toplevel:
     """A borderless window on top of the others that never takes the keyboard from the app in use."""
     w = tk.Toplevel(root, class_="Glance", **options)
@@ -52,15 +67,7 @@ def bare(root, **options) -> tk.Toplevel:
     w.attributes("-topmost", True)
     move(w, f"+{OFFSCREEN}+{OFFSCREEN}")
     if WINDOWS:
-        import ctypes
-        from ctypes import wintypes as t
-
-        u = ctypes.WinDLL("user32")
-        u.GetParent.restype, u.GetParent.argtypes = t.HWND, [t.HWND]
-        u.GetWindowLongPtrW.restype, u.GetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [t.HWND, ctypes.c_int]
-        u.SetWindowLongPtrW.restype, u.SetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [t.HWND, ctypes.c_int, ctypes.c_ssize_t]
-        window = u.GetParent(w.winfo_id())
-        u.SetWindowLongPtrW(window, -20, u.GetWindowLongPtrW(window, -20) | 0x08000000 | 0x00000080)  # no activate, tool window
+        style(w, 0x08000000 | 0x00000080)  # no activate, tool window
     return w
 
 
@@ -194,7 +201,7 @@ class ChatWindow:
             elif not m.text:
                 p.insert("end", "Thinking\n", "soft")
             else:
-                write_answer(p, hide_pointer(m.text))
+                write_answer(p, hide_marks(m.text))
                 if m.failed and m is chat.messages[-1]:
                     b = ttk.Button(p, text="Try again", command=chat.retry, takefocus=False, cursor="arrow")
                     p.window_create("end", window=b, pady=6)
@@ -232,6 +239,7 @@ class Bar:
         self.root, self.chat, self.do = root, chat, do
         self.shown, self.hearing, self.notice, self.idle, self.waiting = False, None, "", 0.0, None
         self.away = False  # while a picture is taken
+        self.avoid = []  # drawings it must not cover
         self.w = bare(root, bg=LINE)
         f = tk.Frame(self.w, bg=BACK, padx=14, pady=10)
         f.pack(padx=1, pady=1)
@@ -282,7 +290,7 @@ class Bar:
         if not self.shown:
             return
         chat, last = self.chat, self.chat.messages[-1] if self.chat.messages else None
-        answer = "" if self.hearing or self.notice or not last or last.mine else hide_pointer(last.text)
+        answer = "" if self.hearing or self.notice or not last or last.mine else hide_marks(last.text)
         title = self.hearing or self.notice or ("Thinking" if chat.busy and not answer else "Answering" if chat.busy else "Glance" if answer else "What do you need?")
         self.title.configure(text=title, wraplength=self.WIDTH - 220)
         self.dot.itemconfigure(self.light, fill="#FF7A59" if self.hearing else ACCENT)
@@ -308,7 +316,10 @@ class Bar:
             move(self.w, f"+{OFFSCREEN}+{OFFSCREEN}")
             return
         self.w.update_idletasks()
-        move(self.w, f"+{(self.w.winfo_screenwidth() - self.w.winfo_reqwidth()) // 2}+12")
+        w, h = self.w.winfo_reqwidth(), self.w.winfo_reqheight()
+        x, low = (self.w.winfo_screenwidth() - w) // 2, self.w.winfo_screenheight() - h - 60  # above the taskbar
+        blocked = lambda y: any(touch((x - 6, y - 6, w + 12, h + 12), a) for a in self.avoid)
+        move(self.w, f"+{x}+{low if blocked(12) and not blocked(low) else 12}")
         self.w.lift()
 
     def _tick(self):
@@ -350,7 +361,7 @@ class SettingsWindow:
         self._check(f, "Answer right away, without waiting for a question", "answer_right_away")
         self._check(f, "Start a new chat for each new picture", "new_chat_each_time")
         if can_see:
-            self._check(f, "Point at things on the screen", "point")
+            self._check(f, "Draw on my screen to show things", "point")
             self._check(f, "Show the floating button", "show_button")
             self._check(f, "Use a small bar at the top when I talk", "show_bar")
         self._check(f, "Listen for \u201cHey Glance\u201d. The microphone stays on, and only what you say after it is sent.", "listen")
@@ -514,34 +525,92 @@ class AreaPicker:
 
 
 class Highlighter:
-    """Draws a box on the screen from four thin windows, so everything inside it can still be clicked."""
-    GAP, THICK = 4, 3
+    """Draws on top of the screen. Clicks pass through, and it all goes away by itself."""
 
     def __init__(self, root):
-        self.root, self.timer = root, None
-        self.sides = [bare(root, bg=ACCENT) for _ in range(4)]
-        self.tag = bare(root, bg=ACCENT)
-        self.label = tk.Label(self.tag, bg=ACCENT, fg=INK, padx=8, pady=2)
-        self.label.pack()
+        self.root, self.timer, self.windows, self.covered, self.display = root, None, [], [], None
 
-    def show(self, place, text, seconds=8):
+    def draw(self, marks, screen, seconds, frame) -> bool:
+        """frame() gives the picture's place right now, or None once its window is gone. The drawings follow it."""
         self.clear()
-        g, t = self.GAP + self.THICK, self.THICK
-        x, y, w, h = place[0] - g, place[1] - g, place[2] + 2 * g, place[3] + 2 * g
-        for side, (a, b, c, d) in zip(self.sides, ((x, y, w, t), (x, y + h - t, w, t), (x, y, t, h), (x + w - t, y, t, h))):
-            move(side, f"{c}x{d}{a:+d}{b:+d}")
-            side.lift()
-        if text:
-            self.label.configure(text=text)
-            self.tag.update_idletasks()
-            above = y - self.tag.winfo_reqheight() - 4
-            move(self.tag, f"{x:+d}{above if above >= 0 else y + h + 4:+d}")
-            self.tag.lift()
-        self.timer = self.root.after(int(seconds * 1000), self.clear)
+        now = frame()
+        if not marks or not now:
+            return False
+        labels = {}
+        for m in marks:
+            if m.label and m.label not in labels:
+                w = bare(self.root, bg="white")
+                tk.Label(w, text=m.label, bg=ACCENT, fg=INK, padx=9, pady=3, wraplength=260, justify="left").pack(padx=1, pady=1)
+                w.update_idletasks()
+                labels[m.label] = w
+        placed = place(marks, now, screen, lambda text: (labels[text].winfo_reqwidth(), labels[text].winfo_reqheight()))
+        for p in placed:
+            if p.kind != "note":
+                box, image, mask = picture(p, ACCENT)
+                self._show(self._line(image, mask), box[:2])
+                self.covered.append(box)
+        for p in placed:
+            if p.tag and p.label in labels:
+                self._show(self._through(labels.pop(p.label)), p.tag[:2])
+                self.covered.append(p.tag)
+        for w in labels.values():
+            w.destroy()
+        self._watch(now, frame, time.monotonic() + seconds)
+        return True
 
     def clear(self):
         if self.timer:
             self.root.after_cancel(self.timer)
             self.timer = None
-        for w in (*self.sides, self.tag):
-            move(w, f"+{OFFSCREEN}+{OFFSCREEN}")
+        for w, *_ in self.windows:
+            w.destroy()
+        self.windows, self.covered = [], []
+
+    def _show(self, w, spot):
+        move(w, f"+{spot[0]}+{spot[1]}")
+        w.lift()
+        self.windows.append((w, *spot))
+
+    def _watch(self, start, frame, end):
+        now = frame()
+        # A new size moves things around inside the window, so only a move can be followed.
+        if time.monotonic() > end or not now or now[2:] != start[2:]:
+            self.clear()
+            return
+        for w, x, y in self.windows:
+            if (spot := (x + now[0] - start[0], y + now[1] - start[1])) != (w.winfo_x(), w.winfo_y()):
+                move(w, f"+{spot[0]}+{spot[1]}")
+        self.timer = self.root.after(200, lambda: self._watch(start, frame, end))
+
+    def _line(self, image, mask):
+        """A window that is only as big as the line itself."""
+        from PIL import Image, ImageTk
+
+        w = bare(self.root, bg=KEY)
+        if WINDOWS:
+            image = Image.composite(image, Image.new("RGB", image.size, KEY), mask)
+            w.attributes("-transparentcolor", KEY)
+        w.photo = ImageTk.PhotoImage(image, master=self.root)  # Tk forgets it otherwise
+        tk.Label(w, image=w.photo, bg=KEY, bd=0, highlightthickness=0).pack()
+        w.update_idletasks()
+        return self._through(w, None if WINDOWS else rows(mask))
+
+    def _through(self, w, shape=None):
+        """Lets clicks through a window, and on Linux also cuts it to its shape."""
+        w.update_idletasks()
+        if WINDOWS:
+            w.attributes("-alpha", 0.99)  # only see-through windows can let clicks through
+            style(w, 0x00080000 | 0x00000020)
+            return w
+        from Xlib import X, display
+        from Xlib.ext import shape as sh
+
+        if self.display is None:
+            self.display = display.Display()
+        for number in {int(w.frame(), 16), w.winfo_id()}:
+            window = self.display.create_resource_object("window", number)
+            if shape is not None:
+                window.shape_rectangles(sh.SO.Set, sh.SK.Bounding, X.Unsorted, 0, 0, shape)
+            window.shape_rectangles(sh.SO.Set, sh.SK.Input, X.Unsorted, 0, 0, [])
+        self.display.sync()
+        return w

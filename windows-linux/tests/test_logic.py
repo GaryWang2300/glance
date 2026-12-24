@@ -10,8 +10,9 @@ import pytest
 from glance import claude
 from glance import settings as st
 from glance.chat import Chat, system_prompt
-from glance.ears import Ears, is_stop, wake_words
-from glance.text import Pointer, blocks, find_pointer, hide_pointer, inline, strip_name
+from glance.drawing import Mark, find_marks, picture, place, rows, touch
+from glance.ears import Ears, is_clear, is_stop, wake_words
+from glance.text import blocks, hide_marks, inline, strip_name
 
 
 # Settings
@@ -81,13 +82,37 @@ def test_inline():
         ("a ", ""), ("b", "bold"), (" ", ""), ("c*d*", "code"), (" ", ""), ("e", "italic"), (" ", ""), ("tap", ""), (" 2 * 3 * 4", "")]
 
 
-def test_pointer():
-    assert find_pointer("Press it.\nPOINT: 100, 200, 300, 400, Save, then close") == Pointer(0.1, 0.2, 0.3, 0.4, "Save, then close")
-    assert find_pointer("POINT: 300, 200, 100, 400, x") is None
-    assert find_pointer("POINT: 1, 2, 3") is None
-    assert Pointer(0, 0, 0.5, 0.25, "").on_screen((100, 200, 400, 400)) == (100, 200, 200, 100)
-    for text in ("Press it.\nPOINT: 1, 2, 3, 4, x", "Press it.\nPOI", 'Press it.\nDO: {"action":"look"}'):
-        assert hide_pointer(text) == "Press it."
+def test_marks():
+    assert find_marks('Press it.\nDRAW: circle, 100, 200, 300, 400, Save, then close\nDRAW: arrow, 10, 20, 500, 600\nDRAW: note, 700, 50, "Start here"\nPOINT: 0, 0, 500, 250') == [
+        Mark("circle", (0.1, 0.2), (0.3, 0.4), "Save, then close"), Mark("arrow", (0.01, 0.02), (0.5, 0.6)),
+        Mark("note", (0.7, 0.05), (0.7, 0.05), "Start here"), Mark("box", (0, 0), (0.5, 0.25))]
+    assert find_marks("DRAW: circle, 300, 200, 100, 400, x\nDRAW: arrow, 5, 5, 5, 5\nDRAW: note, 5, 5\nDRAW: star, 1, 2, 3, 4\nDRAW: box, 1, 2, 3000, 4\nDRAW: box, 1, 2") == []
+    assert len(find_marks("DRAW: box, 1, 2, 3, 4\n" * 20)) == 6
+    for text in ("Press it.\nDRAW: box, 1, 2, 3, 4, x", "Press it.\nDR", "Press it.\nPOI", 'Press it.\nDO: {"action":"look"}'):
+        assert hide_marks(text) == "Press it."
+
+
+def test_places():
+    page, screen, measure = (100, 100, 400, 400), (0, 0, 1000, 800), lambda text: (len(text) * 10, 26)
+    box = place([Mark("box", (0, 0), (0.5, 0.25), "Save")], page, screen, measure)[0]
+    assert box.shape == (95, 95, 210, 110) and box.tag == (95, 63, 40, 26)
+    crowd = place([Mark("box", (0, i * 0.2), (0.3, i * 0.2 + 0.1), f"Step {i}") for i in range(4)], page, screen, measure)
+    assert not any(touch(a.tag, b.shape) or a is not b and touch(a.tag, b.tag) for a in crowd for b in crowd)
+    x, y, w, h = place([Mark("note", (1, 1), (1, 1), "At the corner")], screen, screen, measure)[0].tag
+    assert x + w <= 1000 and y + h <= 800
+
+
+@pytest.mark.parametrize("kind", ["box", "circle", "arrow"])
+def test_pictures(kind):
+    p = place([Mark(kind, (0.2, 0.2), (0.6, 0.5))], (100, 100, 400, 400), (0, 0, 1000, 800), None)[0]
+    (x, y, w, h), image, mask = picture(p, "#6C8CFF")
+    assert image.size == mask.size == (w, h)
+    dots = np.asarray(mask) > 0
+    assert sum(a * b for _, _, a, b in rows(mask)) == dots.sum() > 100
+    spot = {"box": (p.tail[0] - 5, 240), "circle": (p.shape[0], p.shape[1] + p.shape[3] // 2) if p.shape else None, "arrow": p.tail}[kind]
+    assert image.getpixel((spot[0] - x, spot[1] - y)) == (0x6C, 0x8C, 0xFF) and dots[spot[1] - y, spot[0] - x]
+    if kind != "arrow":
+        assert not dots[h // 2, w // 2]  # you can see through the middle
 
 
 @pytest.mark.parametrize("said,want", [
@@ -109,6 +134,7 @@ def test_wake(said, want):
 
 def test_stop():
     assert is_stop("Stop.") and is_stop("Never mind") and not is_stop("stop the music")
+    assert is_clear("Clear that.") and not is_clear("clear the first field")
 
 
 def listen(parts, texts, behind=False):
@@ -166,7 +192,7 @@ def test_conversation():
         made.append(Fake(on_event))
         return made[-1]
 
-    chat = Chat(s, make, on_point=lambda *a: points.append(a))
+    chat = Chat(s, make, on_draw=lambda *a: points.append(a))
     chat.received(shot)
     assert made[0].sent[0][1]
     made[0].event(("text", "x = "))
@@ -209,5 +235,6 @@ def test_missing_claude():
 
 def test_prompt():
     assert system_prompt(st.Settings()).startswith("You are Athena")
-    assert "POINT:" not in system_prompt(st.Settings(point=False))
+    assert "DRAW:" in system_prompt(st.Settings())
+    assert "DRAW:" not in system_prompt(st.Settings(point=False)) and "DRAW:" not in system_prompt(st.Settings(), can_draw=False)
     assert "DO:" not in system_prompt(st.Settings())
