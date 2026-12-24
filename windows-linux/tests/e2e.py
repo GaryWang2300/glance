@@ -220,6 +220,14 @@ def hey_glance(title, before):
         say(words, str(TEMP / "new.wav"))
         (TEMP / "new.wav").replace(mic)
 
+    # The bar is only for when the chat is closed.
+    width, height = screen().size
+    click(width - 480 + 200, (height - 700) // 2 + 400)
+    time.sleep(0.5)
+    with keyboard.pressed(Key.alt_l):
+        time.sleep(0.05)
+        keyboard.tap(Key.f4)
+    time.sleep(1)
     title()
     time.sleep(0.6)
     speak("Nice weather today. We could glance at the map later.")
