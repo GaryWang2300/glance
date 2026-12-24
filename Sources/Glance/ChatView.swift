@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor struct ChatActions {
     var window: () -> Void = {}, area: () -> Void = {}, settings: () -> Void = {}, close: () -> Void = {}
     var allow: () -> Void = {}, relaunch: () -> Void = {}
-    var point: (Shot, Pointer) -> Void = { _, _ in }
+    var draw: (Shot, [Mark]) -> Void = { _, _ in }
 }
 
 struct ChatView: View {
@@ -100,7 +100,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func answer(_ m: ChatMessage) -> some View {
-        let last = m.id == chat.messages.last?.id, shown = Pointer.hide(in: m.text)
+        let last = m.id == chat.messages.last?.id, shown = Mark.hide(in: m.text)
         VStack(alignment: .leading, spacing: 8) {
             if shown.isEmpty, chat.busy, last {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(chat.paused ? "Waiting for you…" : "Thinking…").foregroundStyle(.secondary) }.font(.system(size: s.textSize))
@@ -118,7 +118,7 @@ struct ChatView: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(shown, forType: .string)
                         }
-                        if let p = Pointer.find(in: m.text), let shot = shot(before: m) { icon("scope", "Show me where") { actions.point(shot, p) } }
+                        if let shot = shot(before: m), !Mark.all(in: m.text).isEmpty { icon("scribble", "Draw it again") { actions.draw(shot, Mark.all(in: m.text)) } }
                     }.padding(.leading, -7)
                 }
             }

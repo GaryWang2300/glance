@@ -70,8 +70,8 @@ struct Approval {
     private var sessionKey = ""
     private var token = UUID()
     @Published private(set) var usage: Double?
-    /// Called with a spot to point at once an answer is finished.
-    var onPoint: (Shot, Pointer) -> Void = { _, _ in }
+    /// Called with things to draw once an answer is finished.
+    var onDraw: (Shot, [Mark]) -> Void = { _, _ in }
     /// Tests swap this for a pretend AI.
     var makeSession: (String, String, @escaping @MainActor (AIEvent) -> Void) throws -> AISession = {
         try ClaudeSession(model: $0, system: $1, onEvent: $2)
@@ -89,11 +89,7 @@ struct Approval {
         Write simple Markdown: short paragraphs, lists, bold and code blocks. No tables and no LaTeX; write math in plain characters such as x² and √.
         """
         if s.pointAtScreen {
-            t += "\n" + """
-            Only when it helps to show the user one exact spot in the picture, such as a button to press or the line with a mistake, end with one extra line: \
-            POINT: left, top, right, bottom, short label
-            The four numbers go from 0 to 1000 across and down the picture. The user sees a box there instead of this line. Leave it out otherwise.
-            """
+            t += "\n" + Mark.help
         }
         if s.canControl { t += "\n" + Action.help }
         let extra = s.extraInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -226,7 +222,7 @@ struct Approval {
             if store.settings.canControl, Action.line(in: messages[last].text) != nil { begin(Action.all(in: messages[last].text)); return }
             busy = false
             paused = false
-            if store.settings.pointAtScreen, let p = Pointer.find(in: messages[last].text), let shot = messages.last(where: { $0.shot != nil })?.shot { onPoint(shot, p) }
+            if store.settings.pointAtScreen, let shot = latest { let marks = Mark.all(in: messages[last].text); if !marks.isEmpty { onDraw(shot, marks) } }
             if messages[last].text.isEmpty { messages[last].text = "Claude sent back an empty answer. Try again."; messages[last].failed = true }
         case .failed(let why):
             halt()

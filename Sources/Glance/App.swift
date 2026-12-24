@@ -32,6 +32,7 @@ import SwiftUI
         lastApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification).sink { [weak self] n in
             guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, app.processIdentifier != getpid() else { return }
+            if self?.lastApp != app.processIdentifier { self?.highlighter.clear() }
             self?.lastApp = app.processIdentifier
         }.store(in: &bag)
 
@@ -41,7 +42,8 @@ import SwiftUI
         item.menu = menu
         makePanel()
         bar = TopBar(chat: chat, store: store, open: { [weak self] in self?.showChat() })
-        chat.onPoint = { [weak self] in self?.point($0, $1) }
+        chat.onDraw = { [weak self] in self?.draw($0, $1) }
+        chat.$busy.removeDuplicates().sink { [weak self] in if $0 { self?.highlighter.clear() } }.store(in: &bag)
         hands.front = { [weak self] in self?.lastApp }
         hands.letGo = { [weak self] in for p in [self?.panel, self?.bar.panel] { if let p, p.isKeyWindow { p.orderOut(nil); p.orderFrontRegardless() } } }
         hands.clicksThrough = { [weak self] on in
@@ -128,17 +130,16 @@ import SwiftUI
             defer { looking = false }
             do {
                 let shot = try await take()
-                if store.settings.flashCapture, shot.frame.width > 0 { highlighter.show(shot.frame, label: "", color: NSColor(hex: store.settings.accent), seconds: 0.7) }
                 chat.received(shot)
+                if store.settings.flashCapture, shot.frame.width > 0 { highlighter.outline(shot.frame, color: NSColor(hex: store.settings.accent), seconds: 0.7) }
             } catch { chat.stop(); chat.problem = error as? CaptureError ?? (Capture.allowed ? .failed : .permission) }
             showChat()
         }
     }
 
-    private func point(_ shot: Shot, _ p: Pointer) {
-        // Windows move, so ask where this one is now.
-        guard let frame = shot.window.map({ Capture.frame(of: $0) }) ?? shot.frame, frame.width > 0 else { return }
-        highlighter.show(p.onScreen(frame), label: p.label, color: NSColor(hex: store.settings.accent), seconds: 8)
+    private func draw(_ shot: Shot, _ marks: [Mark]) {
+        // Windows move, so keep asking where this one is.
+        highlighter.draw(marks, color: NSColor(hex: store.settings.accent), seconds: 12 + 5 * Double(marks.count)) { shot.window.map { Capture.frame(of: $0) } ?? shot.frame }
     }
 
     /// While Glance works in another app, Esc twice there stops it too. Its own key presses don't count.
@@ -199,6 +200,7 @@ import SwiftUI
         defer { chat.hold = false }
         guard !words.isEmpty else { if !wasOpen, !chat.busy { putAway() }; return }
         if Wake.isStop(words) { chat.busy ? chat.stop() : putAway(); return }
+        if highlighter.isShowing, Wake.isClear(words) { highlighter.clear(); if !wasOpen { putAway() }; return }
         let app = lastApp, fresh = !wasOpen
         guard !chat.busy else { chat.heard(words, shot: nil, fresh: false); return }
         Task {
@@ -264,7 +266,7 @@ import SwiftUI
             window: { [weak self] in self?.lookAtWindow() }, area: { [weak self] in self?.lookAtArea() }, settings: { [weak self] in self?.openSettings() },
             close: { [weak self] in self?.hideChat(); self?.highlighter.clear() },
             allow: { CGRequestScreenCaptureAccess(); Self.openPrivacy() }, relaunch: Self.relaunch,
-            point: { [weak self] in self?.point($0, $1) })
+            draw: { [weak self] in self?.draw($0, $1) })
         let host = NSHostingView(rootView: ChatView(chat: chat, store: store, actions: actions))
         host.sizingOptions = []
         panel.contentView = host

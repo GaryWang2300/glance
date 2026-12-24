@@ -13,6 +13,7 @@ A small Mac helper that looks at your screen when you ask, and helps with the pr
 | Talk | Hold the floating button or ⌥⌘A, then let go |
 | Talk without touching anything | Turn on **Listen for “Hey Glance”** in Settings, then say “Hey Glance” and what you want |
 | See what it hears and does | Look at the small bar at the top of the screen. It leaves by itself, and one button opens the full chat |
+| See it on your screen | Say or type “circle the mistake” or “show me where to click”. It draws circles, boxes, arrows and notes, and clicks pass through them. Say “Hey Glance, clear” or scroll to remove them |
 | Change course while it works | Type or say something new. It drops the steps it had left and remembers the job. |
 | Type a question | Click the Dock icon, or pull out the tab on the side of the screen |
 | Stop | Press Esc twice, or say “Hey Glance, stop” |

@@ -120,7 +120,7 @@ struct SettingsView: View {
             Toggle("Answer right away", isOn: $store.settings.answerRightAway)
             note("Turn this off to type your own question before the picture is sent.")
             Toggle("Start a new chat each time", isOn: $store.settings.newChatEachTime)
-            Toggle("Point at the spot on my screen", isOn: $store.settings.pointAtScreen)
+            Toggle("Draw on my screen to show things", isOn: $store.settings.pointAtScreen)
             Toggle("Outline what was captured", isOn: $store.settings.flashCapture)
         }
     }

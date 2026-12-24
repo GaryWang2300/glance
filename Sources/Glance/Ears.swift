@@ -15,6 +15,12 @@ enum Wake {
         return text.range(of: "(?:\\b(?:hey|hay|hi|okay|ok|k)\\b[,.!]?\\s+(?:\(names))\\b|^\\s*he glanced(?=[,.]))[\\s,.!?:;-]*", options: [.regularExpression, .caseInsensitive])
     }
 
+    /// Asks to take the drawings away.
+    static func isClear(_ words: String) -> Bool {
+        ["clear", "clear it", "clear that", "clear this", "clear the screen", "clear the drawings", "clear the drawing", "hide that", "hide it", "hide the drawings", "erase that", "erase it"]
+            .contains(words.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)))
+    }
+
     static func isStop(_ words: String) -> Bool {
         ["stop", "stop it", "stop that", "cancel", "cancel that", "never mind", "nevermind"].contains(words.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)))
     }

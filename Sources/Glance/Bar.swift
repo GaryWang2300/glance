@@ -36,7 +36,7 @@ struct BarView: View {
     }
 
     @ViewBuilder private var status: some View {
-        let last = chat.messages.last, text = Pointer.hide(in: last?.text ?? "")
+        let last = chat.messages.last, text = Mark.hide(in: last?.text ?? "")
         if chat.listening { line("mic.fill", "Listening…", chat.handsFree ? "Say what you need, then pause." : "Let go when you're done.") }
         else if let n = chat.notice { line("info.circle", n) }
         else if let p = chat.problem { line("lock.display", p.errorDescription ?? "Something went wrong.", "Open the chat to fix it.") }
@@ -60,7 +60,7 @@ struct BarView: View {
     /// The step it is on, or the words it wrote about it.
     private var doing: String {
         if let step = chat.messages.last?.step?.split(separator: "\n").last { return String(step) }
-        if let t = chat.messages.last.map({ Pointer.hide(in: $0.text) }), !t.isEmpty { return String(t.replacingOccurrences(of: "**", with: "").prefix(160)) }
+        if let t = chat.messages.last.map({ Mark.hide(in: $0.text) }), !t.isEmpty { return String(t.replacingOccurrences(of: "**", with: "").prefix(160)) }
         return "Thinking…"
     }
 

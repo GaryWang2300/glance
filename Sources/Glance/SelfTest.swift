@@ -14,6 +14,8 @@ import SwiftUI
         if group == "live" { await live() }
         if group == "livejob" { await liveJob() }
         if group == "panel" { await panel() }
+        if group == "drawing" { await drawing() }
+        if group == "livedraw", let extra { await liveDraw(URL(fileURLWithPath: extra, isDirectory: true)) }
         if group == "bar" { await topBar() }
         if group == "voice" { await voice() }
         if group == "wake" { await wake() }
@@ -63,10 +65,14 @@ import SwiftUI
               [.heading("T"), .text("**x = 6**"), .item(marker: "1.", text: "a", depth: 0), .item(marker: "•", text: "b", depth: 1), .code("let a"), .text("end")])
         check("unfinished code", Block.parse("```\na"), [.code("a")])
         check("no links", Block.inline("[tap](https://example.com)").runs.contains { $0.link != nil }, false)
-        check("pointer", Pointer.find(in: "Press it.\nPOINT: 100, 200, 300, 400, Save, then close"), Pointer(box: CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.2), label: "Save, then close"))
-        check("bad pointer", Pointer.find(in: "POINT: 300, 200, 100, 400, x"), nil)
-        check("pointer hidden", Pointer.hide(in: "Press it.\nPOINT: 1, 2, 3, 4, x"), "Press it.")
-        check("half-written pointer hidden", Pointer.hide(in: "Press it.\nPOI"), "Press it.")
+        check("drawings read", Mark.all(in: "Press it.\nDRAW: circle, 100, 200, 300, 400, Save, then close\nDRAW: arrow, 10, 20, 500, 600\nDRAW: note, 700, 50, \"Start here\"\nPOINT: 0, 0, 500, 250"),
+              [Mark(kind: .circle, from: CGPoint(x: 0.1, y: 0.2), to: CGPoint(x: 0.3, y: 0.4), label: "Save, then close"), Mark(kind: .arrow, from: CGPoint(x: 0.01, y: 0.02), to: CGPoint(x: 0.5, y: 0.6)),
+               Mark(kind: .note, from: CGPoint(x: 0.7, y: 0.05), to: CGPoint(x: 0.7, y: 0.05), label: "Start here"), Mark(kind: .box, from: .zero, to: CGPoint(x: 0.5, y: 0.25))])
+        check("bad drawings left out", Mark.all(in: "DRAW: circle, 300, 200, 100, 400, x\nDRAW: arrow, 5, 5, 5, 5\nDRAW: note, 5, 5\nDRAW: star, 1, 2, 3, 4\nDRAW: box, 1, 2, 3000, 4\nDRAW: box, 1, 2"), [])
+        check("at most six", Mark.all(in: String(repeating: "DRAW: box, 1, 2, 3, 4\n", count: 20)).count, 6)
+        check("drawings hidden", Mark.hide(in: "Press it.\nDRAW: box, 1, 2, 3, 4, x\nPOINT: 1, 2, 3, 4, x"), "Press it.")
+        check("half-written drawings hidden", ["DR", "DRAW", "POI", "DO"].map { Mark.hide(in: "Press it.\n" + $0) }, Array(repeating: "Press it.", count: 4))
+        check("clear by voice", Wake.isClear("Clear that.") && !Wake.isClear("clear the first field"), true)
     }
 
     private static func geometry() {
@@ -81,7 +87,17 @@ import SwiftUI
         }
         check("chat clears button", Place.chat(.beside, size: CGSize(width: 400, height: 540), spot: [], button: b, area: area).intersects(b), false)
         check("area flips", Capture.local(CGRect(x: 1100, y: 600, width: 200, height: 100), in: CGRect(x: 1000, y: 0, width: 1000, height: 800)), CGRect(x: 100, y: 100, width: 200, height: 100))
-        check("pointer on screen", Pointer(box: CGRect(x: 0, y: 0, width: 0.5, height: 0.25), label: "").onScreen(CGRect(x: 100, y: 100, width: 400, height: 400)), CGRect(x: 100, y: 400, width: 200, height: 100))
+        let page = CGRect(x: 100, y: 100, width: 400, height: 400), size = CGSize(width: 1000, height: 800)
+        func place(_ m: [Mark]) -> [Placed] { Placed.all(m, frame: page, size: size) { CGSize(width: Double($0.count) * 10, height: 26) } }
+        let box = place([Mark(kind: .box, from: .zero, to: CGPoint(x: 0.5, y: 0.25), label: "Save")])[0]
+        check("box around the spot", box.shape, CGRect(x: 95, y: 95, width: 210, height: 110))
+        check("label above it", box.tag, CGRect(x: 95, y: 63, width: 40, height: 26))
+        let arrow = place([Mark(kind: .arrow, from: .zero, to: CGPoint(x: 1, y: 1))])[0]
+        check("arrow ends", [arrow.tail, arrow.tip], [CGPoint(x: 100, y: 100), CGPoint(x: 500, y: 500)])
+        let crowd = place((0..<4).map { Mark(kind: .box, from: CGPoint(x: 0, y: Double($0) * 0.2), to: CGPoint(x: 0.3, y: Double($0) * 0.2 + 0.1), label: "Step \($0)") })
+        check("labels don't cover each other or the boxes", crowd.enumerated().allSatisfy { i, a in crowd.enumerated().allSatisfy { j, b in !a.tag.intersects(b.shape) && (i == j || !a.tag.intersects(b.tag)) } }, true)
+        let edge = Placed.all([Mark(kind: .note, from: CGPoint(x: 1, y: 1), to: CGPoint(x: 1, y: 1), label: "At the corner")], frame: CGRect(origin: .zero, size: size), size: size)[0]
+        check("notes stay on the screen", CGRect(origin: .zero, size: size).contains(edge.tag), true)
         check("big picture shrinks", Capture.pixels(CGSize(width: 2000, height: 1000), scale: 2).0, 2000)
         check("small picture keeps detail", Capture.pixels(CGSize(width: 300, height: 100), scale: 2).0, 600)
     }
@@ -125,7 +141,7 @@ import SwiftUI
         let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
         var made: [Fake] = [], points = 0
         chat.makeSession = { _, _, e in let f = Fake(e); made.append(f); return f }
-        chat.onPoint = { _, _ in points += 1 }
+        chat.onDraw = { _, _ in points += 1 }
         chat.received(problemShot())
         check("picture sent", made[0].sent.first?.1, true)
         made[0].event(.text("x = ")); made[0].event(.text("6\nPOINT: 1, 2, 3, 4, here")); made[0].event(.done)
@@ -210,7 +226,7 @@ import SwiftUI
         check("no file links", judge(#"{"action":"open_url","url":"file:///etc/passwd"}"#), "refuse")
         check("every step", judge(#"{"action":"scroll"}"#, policy: .always), "ask")
         check("unknown step", judge(#"{"action":"run_shell","text":"ls"}"#), "unreadable")
-        check("step hidden", Pointer.hide(in: "Opening it.\nDO: {\"action\":\"look\"}"), "Opening it.")
+        check("step hidden", Mark.hide(in: "Opening it.\nDO: {\"action\":\"look\"}"), "Opening it.")
         check("finds an app", Control.findApp("notes")?.lastPathComponent, "Notes.app")
         check("no made-up app", Control.findApp("Zzyzx"), nil)
         for (said, want) in [("Hey Athena, open Notes.", "open Notes."), ("Hey, Athena. What's this?", "What's this?"), ("athena close it", "close it"),
@@ -648,8 +664,8 @@ import SwiftUI
     /// Uses a little of the Claude plan, with a made-up picture.
     private static func live() async {
         let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
-        var spot: Pointer?
-        chat.onPoint = { spot = $1 }
+        var spot: [Mark] = []
+        chat.onDraw = { spot = $1 }
         chat.received(problemShot())
         await wait(chat)
         print("--- answer\n\(chat.messages.last?.text ?? "")")
@@ -658,7 +674,7 @@ import SwiftUI
         await wait(chat)
         print("--- pointing\n\(chat.messages.last?.text ?? "")")
         // The button is drawn near x 430-560 of 800 and y 270-312 of 420.
-        if let b = spot?.box { print("box", b); check("points at the button", b.midX > 0.5 && b.midX < 0.75 && b.midY > 0.6 && b.midY < 0.78, true) } else { check("pointed", false, true) }
+        print("marks", spot); check("points at the button", spot.contains { m in let x = m.kind == .arrow ? m.to.x : (m.from.x + m.to.x) / 2, y = m.kind == .arrow ? m.to.y : (m.from.y + m.to.y) / 2; return x > 0.5 && x < 0.75 && y > 0.6 && y < 0.78 }, true)
         store.settings.model = "haiku"
         chat.draft = "What was the equation? One line."; chat.submit()
         await wait(chat)
@@ -670,6 +686,72 @@ import SwiftUI
         check("signed in", s.ok, true)
         chat.reset()
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// Puts real drawings on the screen for a few seconds, on top of a made-up window.
+    private static func drawing() async {
+        NSApp.setActivationPolicy(.accessory)
+        let h = Highlighter(), area = NSScreen.main!.visibleFrame, w = NSPanel(contentRect: CGRect(x: area.midX - 200, y: area.midY - 150, width: 400, height: 300), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        w.hidesOnDeactivate = false
+        w.orderFrontRegardless()
+        func nap(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func top() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0 !== w && $0.level == .statusBar } }
+        let marks = Mark.all(in: "DRAW: circle, 100, 200, 300, 400, Here\nDRAW: arrow, 800, 800, 500, 500, Then here")
+        h.draw(marks, color: .systemBlue, seconds: 3) { w.isVisible ? w.frame : nil }
+        await nap(0.8)
+        check("shown on the whole screen", top()?.frame, w.screen?.frame)
+        check("clicks pass through", top()?.ignoresMouseEvents, true)
+        check("leaves the keyboard alone", top()?.isKeyWindow, false)
+        w.setFrameOrigin(CGPoint(x: w.frame.minX + 60, y: w.frame.minY))
+        await nap(0.5)
+        check("still there after a move", h.isShowing, true)
+        w.orderOut(nil)
+        await nap(0.5)
+        check("gone with its window", h.isShowing, false)
+        w.orderFrontRegardless()
+        h.draw(marks, color: .systemBlue, seconds: 1) { w.frame }
+        await nap(1.6)
+        check("leaves by itself", h.isShowing || top() != nil, false)
+        h.draw(marks, color: .systemBlue, seconds: 9) { w.frame }
+        w.setContentSize(CGSize(width: 500, height: 300))
+        await nap(0.5)
+        check("gone when the window changes size", h.isShowing, false)
+        w.orderOut(nil)
+    }
+
+    /// Asks Claude to draw on made-up pictures, and saves how it would look. Uses a little of the plan.
+    private static func liveDraw(_ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func inside(_ m: Mark, _ r: CGRect) -> Bool { r.contains(m.kind == .arrow ? m.to : CGPoint(x: (m.from.x + m.to.x) / 2, y: (m.from.y + m.to.y) / 2)) }
+        // Lines start at x 50 of 800, and y 50, 160 and 270 of 420.
+        let jobs: [(String, [String], String, ([Mark]) -> Bool)] = [
+            ("circle", ["2x + 6 = 14", "2x = 20", "x = 10"], "There's a mistake in my work. Circle it.", { $0.contains { $0.kind == .circle && inside($0, CGRect(x: 0.03, y: 0.36, width: 0.3, height: 0.18)) } }),
+            ("arrow", ["Settings", "Wi-Fi           Off", "Bluetooth       On"], "Draw an arrow to the thing I should turn on to get online.", { $0.contains { $0.kind == .arrow && inside($0, CGRect(x: 0.03, y: 0.34, width: 0.5, height: 0.22)) } }),
+            ("steps", ["Name:  ________", "Email: ________", "[ Join ]"], "Show me on the screen what to do, in order.", { $0.count >= 3 && $0.allSatisfy { !$0.label.isEmpty } }),
+            ("none", ["Homework 4", "Solve for x:   3x + 7 = 25", ""], "What is x?", { $0.count <= 1 })]
+        await withTaskGroup(of: Void.self) { g in
+            for (name, lines, question, good) in jobs {
+                g.addTask { @MainActor in
+                    let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store), shot = problemShot(lines)
+                    var marks: [Mark] = []
+                    chat.onDraw = { marks = $1 }
+                    chat.heard(question, shot: shot, fresh: true)
+                    await wait(chat)
+                    print("--- \(name)\n\(chat.messages.last?.text ?? "")")
+                    check("draws well: \(name)", good(marks), true)
+                    let size = CGSize(width: 900, height: 520), frame = CGRect(x: 50, y: 50, width: 800, height: 420)
+                    let view = ZStack(alignment: .topLeading) {
+                        Color.gray
+                        Image(nsImage: shot.image).offset(x: 50, y: 50)
+                        DrawingView(marks: Placed.all(marks, frame: frame, size: size), color: NSColor(hex: store.settings.accent), animated: false)
+                    }.frame(width: size.width, height: size.height)
+                    let r = ImageRenderer(content: view)
+                    if let i = r.cgImage { try? NSBitmapImageRep(cgImage: i).representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png")) }
+                    chat.reset()
+                    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                }
+            }
+        }
     }
 
     private static func render(_ dir: URL) {
