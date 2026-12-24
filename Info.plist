@@ -12,5 +12,5 @@
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Glance listens only while you hold the talk key or button. Your voice becomes text on this Mac and is never saved.</string>
+<key>NSMicrophoneUsageDescription</key><string>Glance listens while you hold the talk key, or for “Hey Glance” if you turn that on. Your voice becomes text on this Mac, and the sound is never saved.</string>
 </dict></plist>

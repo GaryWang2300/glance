@@ -1,7 +1,10 @@
 #!/bin/zsh
 # Builds Glance, signs it with a certificate that exists only on this Mac, and installs it in /Applications.
+# "./install.sh preview" installs a separate "Glance Preview" with its own settings, and leaves Glance alone.
 # The same certificate is reused every time, so macOS keeps the permissions you granted.
 set -e
+name=Glance id=local.glance.app
+[[ $1 == preview ]] && name="Glance Preview" id=local.glance.preview
 cd "${0:A:h}"
 source ./sdk.sh
 swift build -c release 2>&1 | grep -E 'error:|Build complete' || true
@@ -25,18 +28,24 @@ if [[ ! -f "$sign/identity" ]]; then
 fi
 security unlock-keychain -p "$(<"$sign/password")" "$chain"
 
-app=dist/Glance.app
+app="dist/$name.app"
 rm -rf dist; mkdir -p $app/Contents/MacOS $app/Contents/Resources
 cp .build/release/Glance $app/Contents/MacOS/
 cp Info.plist $app/Contents/
+if [[ $name != Glance ]]; then
+  plutil -replace CFBundleIdentifier -string $id $app/Contents/Info.plist
+  plutil -replace CFBundleName -string $name $app/Contents/Info.plist
+  plutil -replace CFBundleDisplayName -string $name $app/Contents/Info.plist
+fi
 cp .build/checkouts/FluidAudio/LICENSE $app/Contents/Resources/FluidAudio-LICENSE.txt
 cp CREDITS.md LICENSE $app/Contents/Resources/
 [[ -f AppIcon.icns ]] && cp AppIcon.icns $app/Contents/Resources/
 codesign --force --sign "$(<"$sign/identity")" --keychain "$chain" $app
 codesign --verify --strict $app
 
-target=/Applications/Glance.app
-if [[ -e $target && $(defaults read $target/Contents/Info CFBundleIdentifier) != local.glance.app ]]; then
+[[ $2 == only ]] && { echo "Built $app, not installed."; exit 0 }      # "./install.sh preview only" is for tests
+target="/Applications/$name.app"
+if [[ -e $target && $(defaults read $target/Contents/Info CFBundleIdentifier) != $id ]]; then
   echo "Another app is already at $target. Nothing was replaced."; exit 1
 fi
 pkill -f "^$target/Contents/MacOS/Glance" && sleep 1 || true

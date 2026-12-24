@@ -8,6 +8,12 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
 @MainActor enum Control {
     static let tag: Int64 = 0x474C4E43
     static var allowed: Bool { AXIsProcessTrusted() }
+    /// macOS keeps moving this permission. Its name in System Settings, and how to turn it on.
+    static let accessPlace: (name: String, how: String) = {
+        if #available(macOS 27.3, *) { return ("System & App Protection Override", "In System Settings, under Privacy & Security, open System & App Protection Override. Click +, pick Glance, then Override System Protections.") }
+        if #available(macOS 27, *) { return ("Device Control and Data Access", "In System Settings, under Privacy & Security, open Device Control and Data Access and add Glance.") }
+        return ("Accessibility", "In System Settings, under Privacy & Security, open Accessibility and turn on Glance.")
+    }()
     static func requestAccess() {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
@@ -53,6 +59,7 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.7)
         guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &found) == .success, var e = found else { return Target() }
+        let place = frame(e) ?? .zero
         // The words can belong to the button around the thing that was hit.
         var words: [String] = [], hit = ""
         for level in 0..<3 {
@@ -68,8 +75,43 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
             guard let up = attribute(e, kAXParentAttribute) else { break }
             e = up
         }
-        return Target(words: words.joined(separator: " "), role: hit)
+        return Target(words: words.joined(separator: " "), role: hit, frame: place.offsetBy(dx: -p.x, dy: -p.y))
     }
+
+    private static func frame(_ e: AXUIElement) -> CGRect? {
+        var a: CFTypeRef?, b: CFTypeRef?, spot = CGPoint.zero, size = CGSize.zero
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &a) == .success, AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &b) == .success,
+              let a, let b, CFGetTypeID(a) == AXValueGetTypeID(), CFGetTypeID(b) == AXValueGetTypeID(),
+              AXValueGetValue(a as! AXValue, .cgPoint, &spot), AXValueGetValue(b as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: spot, size: size)
+    }
+
+    /// The box that typing would go into. Nil when the app won't say.
+    static func focus(in pid: pid_t) -> Target? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.7)
+        guard let field = attribute(app, kAXFocusedUIElementAttribute) else { return nil }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role)
+        return Target(role: role as? String ?? "", frame: frame(field) ?? .zero)
+    }
+
+    private static func value(in pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var v: CFTypeRef?
+        guard let field = attribute(app, kAXFocusedUIElementAttribute), AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &v) == .success else { return nil }
+        return v as? String
+    }
+
+    /// You used the real mouse or keyboard just now. Glance's own clicks and keys don't count.
+    static var userIsActive: Bool {
+        [CGEventType.mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel, .keyDown]
+            .contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 0.5 }
+    }
+
+    /// A short wait that Stop can't cut off, so a click or a paste is never left half done.
+    static func pause(_ ms: Int) async { await Task.detached { try? await Task.sleep(for: .milliseconds(ms)) }.value }
 
     /// Whether text is selected where typing would go. Nil when the app won't say.
     static func hasSelection(in pid: pid_t) -> Bool? {
@@ -101,13 +143,13 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
     static func click(_ p: CGPoint, double: Bool) async {
         let source = CGEventSource(stateID: .privateState)
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
-        try? await Task.sleep(for: .milliseconds(60))
+        await pause(60)
         for n in 1...(double ? 2 : 1) {
             for type in [CGEventType.leftMouseDown, .leftMouseUp] {
                 let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
                 e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
                 post(e)
-                try? await Task.sleep(for: .milliseconds(30))
+                await pause(30)
             }
         }
     }
@@ -133,7 +175,9 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
     }
 
     /// Pastes, then puts your clipboard back. Pasting keeps a new line from sending a half-written message.
-    static func type(_ text: String) async {
+    /// False if the app says that the text never arrived.
+    static func type(_ text: String, in pid: pid_t?) async -> Bool {
+        let before = pid.flatMap(value)
         let board = NSPasteboard.general
         let saved = (board.pasteboardItems ?? []).map { i in Dictionary(uniqueKeysWithValues: i.types.compactMap { t in i.data(forType: t).map { (t, $0) } }) }
         board.clearContents()
@@ -143,10 +187,16 @@ struct StepFailure: LocalizedError { let errorDescription: String?; init(_ s: St
         board.writeObjects([item])
         let count = board.changeCount
         press(kVK_ANSI_V, .command)
-        try? await Task.sleep(for: .milliseconds(500))
-        guard board.changeCount == count else { return }
+        // The old clipboard may only come back once the app has taken the new text.
+        for _ in 0..<10 {
+            await pause(50)
+            if let now = pid.flatMap(value), now != before, now.contains(text) { break }
+        }
+        let after = pid.flatMap(value), arrived = before == nil || after == nil || after != before || text.isEmpty
+        guard board.changeCount == count else { return arrived }
         board.clearContents()
         let old = saved.filter { !$0.isEmpty }.map { types in let i = NSPasteboardItem(); types.forEach { i.setData($1, forType: $0) }; return i }
         if !old.isEmpty { board.writeObjects(old) }
+        return arrived
     }
 }

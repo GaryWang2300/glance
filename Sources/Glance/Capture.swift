@@ -54,6 +54,14 @@ enum Capture {
 
     /// Everything one app shows on its screen, including its menus and pop-ups, and nothing from other apps.
     static func app(_ pid: pid_t) async throws -> Shot {
+        let (filter, area, name) = try await view(of: pid)
+        // Without an exact area, macOS zooms in on the app's windows, and clicks would land in the wrong place.
+        var shot = try await take(filter, size: area.size, scale: Double(filter.pointPixelScale), area: CGRect(origin: .zero, size: area.size), source: name)
+        shot.frame = area
+        return shot
+    }
+
+    private static func view(of pid: pid_t) async throws -> (SCContentFilter, CGRect, String) {
         guard allowed else { throw CaptureError.permission }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let mine = list.filter { ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid }
@@ -66,10 +74,51 @@ enum Capture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let (area, id) = screen, let display = content.displays.first(where: { $0.displayID == id }),
               let app = content.applications.first(where: { $0.processID == pid }) else { throw CaptureError.noWindow }
-        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
-        var shot = try await take(filter, size: area.size, scale: Double(filter.pointPixelScale), area: nil, source: app.applicationName)
-        shot.frame = area
-        return shot
+        // By window, because another copy of the same app would be included otherwise.
+        let windows = content.windows.filter { $0.owningApplication?.processID == pid }
+        return (SCContentFilter(display: display, including: windows), area, app.applicationName)
+    }
+
+    /// Waits until the app stops changing on screen, but never longer than `most` seconds.
+    static func settle(_ pid: pid_t, least: Double, most: Double) async throws {
+        let end = Date().addingTimeInterval(most)
+        try await Task.sleep(for: .seconds(least))
+        var old = await small(pid)
+        while Date() < end {
+            try await Task.sleep(for: .milliseconds(old == nil ? 200 : 60))
+            let new = await small(pid)
+            if let old, let new, same(old, new) { return }
+            old = new
+        }
+    }
+
+    /// Asks for the windows again each time, so a menu that just opened counts too.
+    private static func small(_ pid: pid_t) async -> [UInt8]? {
+        guard let (filter, area, _) = try? await view(of: pid) else { return nil }
+        let c = SCStreamConfiguration()
+        (c.width, c.height) = (480, max(1, Int(480 * area.height / max(area.width, 1))))
+        c.sourceRect = CGRect(origin: .zero, size: area.size)
+        c.showsCursor = false
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: c) else { return nil }
+        return gray(image)
+    }
+
+    static func gray(_ image: CGImage) -> [UInt8]? {
+        var dots = [UInt8](repeating: 0, count: image.width * image.height)
+        let ok = dots.withUnsafeMutableBytes { b in
+            guard let g = CGContext(data: b.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
+            g.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        return ok ? dots : nil
+    }
+
+    /// A blinking cursor is allowed; anything bigger counts as a change.
+    static func same(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
+        var changed = 0
+        for i in a.indices where abs(Int(a[i]) - Int(b[i])) > 20 { changed += 1 }
+        return changed <= 12
     }
 
     /// Screen areas count from the bottom left; captures count from the top left of their display.

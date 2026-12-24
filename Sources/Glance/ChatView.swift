@@ -55,7 +55,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if chat.listening { status("mic.fill", "Listening…", "Let go when you're done.") }
+        if chat.listening { status("mic.fill", "Listening…", chat.handsFree ? "Say what you need, then pause." : "Let go when you're done.") }
         else if let n = chat.notice { status("info.circle", n, "") }
         else if let p = chat.problem { problem(p) }
         else if chat.messages.isEmpty && chat.waiting == nil { empty }
@@ -103,14 +103,14 @@ struct ChatView: View {
         let last = m.id == chat.messages.last?.id, shown = Pointer.hide(in: m.text)
         VStack(alignment: .leading, spacing: 8) {
             if shown.isEmpty, chat.busy, last {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) }.font(.system(size: s.textSize))
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(chat.paused ? "Waiting for you…" : "Thinking…").foregroundStyle(.secondary) }.font(.system(size: s.textSize))
             } else if m.failed {
                 Text(shown).font(.system(size: s.textSize)).foregroundStyle(.secondary).textSelection(.enabled)
                 if last { Button("Try again") { chat.retry() } }
             } else {
                 if !shown.isEmpty { MarkdownView(source: shown, size: s.textSize, radius: inner) }
                 if let step = m.step {
-                    Label(step, systemImage: "arrow.turn.down.right").font(.system(size: s.textSize - 1)).foregroundStyle(.secondary).lineLimit(4)
+                    Label(step, systemImage: "arrow.turn.down.right").font(.system(size: s.textSize - 1)).foregroundStyle(.secondary).lineLimit(16)
                 }
                 if !(chat.busy && last), m.step == nil, !shown.isEmpty {
                     HStack(spacing: 2) {
@@ -145,7 +145,7 @@ struct ChatView: View {
         return chat.messages[..<i].last { $0.shot != nil }?.shot
     }
 
-    private var empty: some View { status(s.buttonIcon, "What are you stuck on?", s.talkShortcut.enabled ? "Type it, or hold \(Keys.title(s.talkShortcut)) and say it." : "Type it, or look at a window.") }
+    private var empty: some View { status(s.buttonIcon, "What are you stuck on?", s.alwaysListen ? "Say “Hey Glance” and ask, or type it." : s.talkShortcut.enabled ? "Type it, or hold \(Keys.title(s.talkShortcut)) and say it." : "Type it, or look at a window.") }
 
     private func status(_ icon: String, _ title: String, _ detail: String) -> some View {
         VStack(spacing: 8) {
@@ -176,7 +176,7 @@ struct ChatView: View {
                 }
             }
             HStack(spacing: 6) {
-                TextField(chat.busy ? "Type to steer the answer" : "Ask a question", text: $chat.draft, axis: .vertical)
+                TextField(chat.busy ? "Type to change course" : "Ask a question", text: $chat.draft, axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: s.textSize)).lineLimit(1...5).focused($typing)
                     .onSubmit { chat.submit() }
                 if chat.busy, chat.draft.isEmpty { round("stop.fill", "Stop (Esc twice)") { chat.stop() } }
@@ -184,6 +184,10 @@ struct ChatView: View {
             }
             .padding(.leading, 12).padding(.trailing, 5).padding(.vertical, 5)
             .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: inner + 4, style: .continuous))
+            if chat.paused {
+                Label(chat.hold ? "Paused while you talk" : "Paused while you type. Send it, or clear the box to go on.", systemImage: "pause.fill")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
             HStack(spacing: 14) {
                 small("macwindow", "Window", "Look at the whole front window", actions.window)
                 small("rectangle.dashed", "Area", "Drag a box around the problem", actions.area)

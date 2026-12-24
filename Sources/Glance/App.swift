@@ -20,9 +20,10 @@ import SwiftUI
     private var looking = false, lastEsc = 0.0
     private let recorder = Recorder(), speech = SpeechEngine()
     private var talking: UUID?
-    /// The app a step was checked against. It must still be the one that gets the step.
-    private var judgedApp: pid_t?, judged = Target()
-    private var doubleClicked = false, escMonitor: Any?
+    private let ears = Ears()
+    private var mic: OpenMic?, sounds: Task<Void, Never>?, locked = false
+    private let hands = Hands()
+    private var escMonitor: Any?
     private var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -39,8 +40,19 @@ import SwiftUI
         item.menu = menu
         makePanel()
         chat.onPoint = { [weak self] in self?.point($0, $1) }
-        chat.judge = { [weak self] in self?.judge($0, $1) ?? .refuse("Glance is closing.") }
-        chat.perform = { [weak self] in try await self?.perform($0, $1) }
+        hands.front = { [weak self] in self?.lastApp }
+        hands.letGo = { [weak self] in if let p = self?.panel, p.isKeyWindow { p.orderOut(nil); p.orderFrontRegardless() } }
+        hands.clicksThrough = { [weak self] on in
+            self?.panel.ignoresMouseEvents = on
+            self?.button.letClicksThrough(on)
+            self?.tab.letClicksThrough(on)
+        }
+        hands.policy = { [store] in store.settings.askFirst }
+        chat.prepare = { [hands] in hands.prepare($0, $1) }
+        chat.recheck = { [hands] in await hands.recheck($0, $1) }
+        chat.judge = { [hands] in hands.judge($0, $1) }
+        chat.perform = { [hands] in try await hands.perform($0, $1, picture: $2) }
+        chat.look = { [hands] in await hands.look() }
         chat.$approval.receive(on: RunLoop.main).sink { [weak self] in if $0 != nil { self?.panel.orderFrontRegardless() } }.store(in: &bag)
         button = FloatingButton(store: store, chat: chat, window: { [weak self] in self?.lookAtWindow() }, area: { [weak self] in self?.lookAtArea() },
                                 talk: { [weak self] in self?.talk($0) }, menu: { [weak self] in let m = NSMenu(); self?.fill(m); return m })
@@ -49,6 +61,19 @@ import SwiftUI
         store.$settings.map { [$0.windowShortcut, $0.areaShortcut, $0.talkShortcut] }.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] s in
             self?.hotkeys.set([(1, s[0], { if $0 { self?.lookAtWindow() } }), (2, s[1], { if $0 { self?.lookAtArea() } }), (3, s[2], { self?.talk($0) })])
         }.store(in: &bag)
+        ears.name = { [store] in store.settings.name }
+        ears.transcribe = { [speech] in (try? await speech.transcribe($0)) ?? "" }
+        ears.onWake = { [weak self] in self?.woken() }
+        ears.onWords = { [weak self] in self?.told($0) }
+        store.$settings.map(\.alwaysListen).removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in self?.listen() }.store(in: &bag)
+        // Nobody can give it orders while the Mac is locked.
+        for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            DistributedNotificationCenter.default().publisher(for: .init(name)).receive(on: RunLoop.main).sink { [weak self] _ in self?.locked = on; self?.listen() }.store(in: &bag)
+        }
+        // A microphone was plugged in or taken away, or the Mac woke up.
+        let changes = [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification, AVCaptureSession.runtimeErrorNotification].map { NotificationCenter.default.publisher(for: $0) }
+        Publishers.MergeMany(changes + [NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)])
+            .debounce(for: .seconds(1), scheduler: RunLoop.main).sink { [weak self] _ in self?.listen() }.store(in: &bag)
         // Esc twice stops an answer; Esc twice again closes the window.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.keyCode == 53, e.window === panel else { return e }
@@ -131,9 +156,59 @@ import SwiftUI
 
     // MARK: Talking
 
+    /// Turns the open microphone on or off to match the setting.
+    private func listen() {
+        mic?.stop()
+        mic = nil
+        sounds?.cancel()
+        sounds = nil
+        ears.reset()
+        guard store.settings.alwaysListen, !locked else { return }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: break
+        case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async { [weak self] in if ok { self?.listen() } } }; return
+        default: say("Glance needs the microphone to hear “Hey Glance”. Turn it on in Settings, under Voice and control."); return
+        }
+        let (stream, feed) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .bufferingNewest(1500))
+        let m = OpenMic { feed.yield($0) }
+        guard m.start() else { say("No microphone was found, so I can't hear “Hey Glance”."); return }
+        mic = m
+        Task { try? await speech.load() }
+        sounds = Task { [ears, weak self] in
+            for await sound in stream {
+                if Task.isCancelled { return }
+                if self?.talking == nil { await ears.hear(sound) }      // Holding to talk has its own recording.
+            }
+        }
+    }
+
+    private func woken() {
+        chat.notice = nil
+        chat.handsFree = true
+        chat.listening = true
+        chat.hold = true
+        wasOpen = panel.isVisible
+        showChat(typing: false)
+    }
+
+    private func told(_ words: String) {
+        chat.listening = false
+        defer { chat.hold = false }
+        guard !words.isEmpty else { if !wasOpen, !chat.busy { hideChat() }; return }
+        if Wake.isStop(words) { chat.busy ? chat.stop() : hideChat(); return }
+        let app = lastApp, fresh = !wasOpen
+        guard !chat.busy else { chat.heard(words, shot: nil, fresh: false); return }
+        Task {
+            let shot = Capture.allowed ? try? await Capture.window(of: app) : nil
+            chat.heard(words, shot: shot, fresh: fresh)
+        }
+    }
+    private var wasOpen = false
+
     private func talk(_ on: Bool) {
         guard on else { finishTalking(); return }
         guard talking == nil else { return }
+        ears.reset()
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
         case .notDetermined: AVCaptureDevice.requestAccess(for: .audio) { _ in }; return
@@ -142,9 +217,11 @@ import SwiftUI
         let mine = UUID()
         talking = mine
         chat.notice = nil
+        chat.handsFree = false
         chat.listening = true
+        chat.hold = true
         Task {
-            do { try await recorder.start() } catch { _ = await recorder.stop(); talking = nil; chat.listening = false; say(error.localizedDescription) }
+            do { try await recorder.start() } catch { _ = await recorder.stop(); talking = nil; chat.listening = false; chat.hold = false; say(error.localizedDescription) }
         }
         Task { try? await speech.load() }            // Gets ready while you speak.
         Task { try? await Task.sleep(for: .seconds(60)); if talking == mine { finishTalking() } }
@@ -155,12 +232,13 @@ import SwiftUI
         talking = nil
         let app = lastApp, fresh = !panel.isVisible
         Task {
+            defer { chat.hold = false }
             let samples = await recorder.stop()
             chat.listening = false
             do {
                 let words = Name.strip(try await speech.transcribe(samples), name: store.settings.name)
                 guard !words.isEmpty else { say("I didn't hear anything. Hold, speak, then let go."); return }
-                let shot = Capture.allowed ? try? await Capture.window(of: app) : nil
+                let shot = Capture.allowed && !chat.busy ? try? await Capture.window(of: app) : nil
                 chat.heard(words, shot: shot, fresh: fresh)
                 showChat(typing: false)
             } catch { say("I couldn't turn that into words: \(error.localizedDescription)") }
@@ -168,73 +246,6 @@ import SwiftUI
     }
 
     private func say(_ text: String) { chat.notice = text; showChat(typing: false) }
-
-    // MARK: Doing things
-
-    /// Where a click would land, counted from the top left of the main screen.
-    private func spot(_ a: Action, _ shot: Shot?) -> CGPoint? {
-        guard let x = a.x, let y = a.y, 0...1000 ~= x, 0...1000 ~= y, let shot,
-              let f = shot.window.map({ Capture.frame(of: $0) }) ?? shot.frame, f.width > 0 else { return nil }
-        return Control.flip(CGPoint(x: f.minX + f.width * x / 1000, y: f.maxY - f.height * y / 1000))
-    }
-
-    private func judge(_ a: Action, _ shot: Shot?) -> Verdict {
-        judgedApp = lastApp
-        if [.click, .type, .key, .scroll, .closeWindow].contains(a.action), !Control.allowed {
-            Control.requestAccess()
-            return .refuse("Glance needs Accessibility permission to do that. Turn it on in System Settings, then ask again.")
-        }
-        judged = Target()
-        if let pid = lastApp {
-            if a.action == .click, let p = spot(a, shot) { judged = Control.target(at: p, in: pid) }
-            if a.action == .type { judged.selected = Control.hasSelection(in: pid) ?? doubleClicked }
-        }
-        return Guardrail.judge(a, app: lastApp.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }, target: judged,
-                               secure: IsSecureEventInputEnabled(), policy: store.settings.askFirst)
-    }
-
-    private func perform(_ a: Action, _ shot: Shot?) async throws -> Shot? {
-        let app = judgedApp
-        if [.click, .type, .key, .scroll].contains(a.action) {
-            // Keys must go to the app, never into Glance's own window.
-            if panel.isKeyWindow { panel.orderOut(nil); panel.orderFrontRegardless() }
-            if let app, NSWorkspace.shared.frontmostApplication?.processIdentifier != app {
-                if let other = NSRunningApplication(processIdentifier: app) { NSApp.yieldActivation(to: other); other.activate(from: .current) }
-                try await Task.sleep(for: .milliseconds(250))
-            }
-            try await Task.sleep(for: .milliseconds(150))
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app else { throw StepFailure("A different app came to the front.") }
-        }
-        var pause = 0.8
-        if a.action != .look { doubleClicked = a.action == .click && a.double == true }
-        switch a.action {
-        case .openApp: try await Control.open(a.name ?? ""); pause = 1.8
-        case .quitApp: try Control.quit(a.name ?? "")
-        case .closeWindow: if let app { try Control.closeWindow(of: app) }
-        case .openURL: if let u = a.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(u) }; pause = 2.5
-        case .click:
-            guard let p = spot(a, shot) else { throw StepFailure("There was no picture to click in. Look first.") }
-            // The window may have moved or changed while you were deciding.
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            if let owner = Control.owner(at: p, in: list, me: getpid()), owner != app { throw StepFailure("Another app is covering that spot. Look again.") }
-            if let app, Control.target(at: p, in: app) != judged { throw StepFailure("What was there has changed, so I didn't click. Look again.") }
-            panel.ignoresMouseEvents = true
-            button.letClicksThrough(true)
-            tab.letClicksThrough(true)
-            await Control.click(p, double: a.double == true)
-            try? await Task.sleep(for: .milliseconds(100))
-            panel.ignoresMouseEvents = false
-            button.letClicksThrough(false)
-            tab.letClicksThrough(false)
-        case .type: await Control.type(a.text ?? "")
-        case .key: if let (code, flags) = Action.parse(keys: a.keys ?? "") { Control.press(code, flags) } else { throw StepFailure("Unknown keys.") }
-        case .scroll: Control.scroll(a.direction ?? "down", at: spot(a, shot))
-        case .look: pause = 0
-        }
-        try await Task.sleep(for: .seconds(pause))
-        guard let now = lastApp else { return nil }
-        return try? await Capture.app(now)
-    }
 
     // MARK: Chat window
 
@@ -370,6 +381,7 @@ import SwiftUI
         let hold = NSMenuItem(title: "Hold to talk", action: nil, keyEquivalent: "")
         hold.isEnabled = false
         if s.talkShortcut.enabled { hold.badge = NSMenuItemBadge(string: Keys.title(s.talkShortcut)); menu.addItem(hold) }
+        add("Listen for “Hey Glance”", to: menu, on: s.alwaysListen) { [store] in store.settings.alwaysListen.toggle() }
         add("Open chat", to: menu) { [weak self] in self?.showChat() }
         menu.addItem(.separator())
         sub("AI") { m in for a in AIModel.all { add("\(a.name) (\(a.note))", to: m, on: a.id == s.model) { [store] in store.settings.model = a.id } } }

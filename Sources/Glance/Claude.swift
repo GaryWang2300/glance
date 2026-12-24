@@ -19,7 +19,11 @@ enum AIEvent: Equatable {
 
 protocol AISession: AnyObject {
     func send(_ text: String, picture: Picture?)
+    /// Cuts off the answer being written but remembers the chat. A result still arrives afterwards.
+    func interrupt()
     func stop()
+    /// False once the program behind it has quit.
+    var alive: Bool { get }
 }
 
 /// Talks to the Claude Code program on this Mac, so it uses your Claude plan. No API key is involved.
@@ -82,6 +86,13 @@ final class ClaudeSession: AISession, @unchecked Sendable {
         // Off the main thread: a big picture fills the pipe until Claude reads it.
         writer.async { [handle = input.fileHandleForWriting] in try? handle.write(contentsOf: line) }
     }
+
+    func interrupt() {
+        let line = Data(#"{"type":"control_request","request_id":"\#(UUID().uuidString)","request":{"subtype":"interrupt"}}"#.utf8) + Data("\n".utf8)
+        writer.async { [handle = input.fileHandleForWriting] in try? handle.write(contentsOf: line) }
+    }
+
+    var alive: Bool { process.isRunning && !queue.sync { ended } }
 
     func stop() { if process.isRunning { process.terminate() } }
 

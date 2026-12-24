@@ -55,6 +55,8 @@ struct Settings: Codable, Equatable {
     var newChatEachTime = true
     // Voice and control
     var name = "Athena"
+    /// Keeps the microphone on and answers to "Hey Glance".
+    var alwaysListen = false
     var canControl = true
     var askFirst = AskFirst.risky
     // Floating button
@@ -123,7 +125,8 @@ struct Settings: Codable, Equatable {
     @Published var saveError: String?
     private let url: URL
     private var bag = Set<AnyCancellable>()
-    nonisolated static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Glance/settings.json")
+    nonisolated static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(Bundle.main.bundleIdentifier == "local.glance.preview" ? "Glance Preview/settings.json" : "Glance/settings.json")
 
     init(url: URL = SettingsStore.file) {
         self.url = url

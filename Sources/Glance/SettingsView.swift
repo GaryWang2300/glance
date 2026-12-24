@@ -134,9 +134,11 @@ struct SettingsView: View {
     @ViewBuilder private var control: some View {
         Section("Talking") {
             TextField("Name it answers to", text: $store.settings.name, prompt: Text("Athena"))
+            Toggle("Listen for “Hey Glance”", isOn: $store.settings.alwaysListen)
+            note("Say “Hey Glance” and what you want, without touching anything. The microphone stays on, so macOS shows its orange dot. What it hears stays on this Mac until you say the name; then only your request goes to Claude. It doesn't listen while the Mac is locked. Anyone in the room can say it, but risky steps still wait for your click.")
             row("Hold to talk", $store.settings.talkShortcut, 3)
-            note("You can also hold the floating button. The microphone is on only while you hold. Saying “Hey \(store.settings.name)” first is fine, but you don't have to.")
-            allowed("Microphone", "To hear you while you hold.", micOK) {
+            note("You can also hold the floating button. You don't need to say its name then.")
+            allowed("Microphone", "To hear you.", micOK) {
                 if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { AVCaptureDevice.requestAccess(for: .audio) { ok in DispatchQueue.main.async { micOK = ok } } }
                 else { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
             }
@@ -146,7 +148,7 @@ struct SettingsView: View {
             if store.settings.canControl {
                 Picker("Asks me", selection: $store.settings.askFirst) { ForEach(AskFirst.allCases) { Text($0.title).tag($0) } }
                 note("Risky steps are sending, closing, deleting, buying, submitting and opening websites. It also asks before replacing selected text, clicking something it can't identify, or working in apps such as Terminal and System Settings. Press Esc twice to stop it.")
-                allowed("Accessibility", "To click and type in other apps.", controlOK) { Control.requestAccess() }
+                allowed(Control.accessPlace.name, "To click and type in other apps." + (controlOK ? "" : " " + Control.accessPlace.how), controlOK) { Control.requestAccess() }
             }
         }
     }

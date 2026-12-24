@@ -11,8 +11,10 @@ A small Mac helper that looks at your screen when you ask, and helps with the pr
 | Get help with the window you're in | Click the floating button, or press ⌥⌘G |
 | Get help with part of the screen | Click the second button and drag a box, or press ⌥⌘R |
 | Talk | Hold the floating button or ⌥⌘A, then let go |
+| Talk without touching anything | Turn on **Listen for “Hey Glance”** in Settings, then say “Hey Glance” and what you want |
+| Change course while it works | Type or say something new. It drops the steps it had left and remembers the job. |
 | Type a question | Click the Dock icon, or pull out the tab on the side of the screen |
-| Stop | Press Esc twice |
+| Stop | Press Esc twice, or say “Hey Glance, stop” |
 
 The name it answers to, colors, sizes, places, shortcuts and help style can all be changed in Settings.
 
@@ -22,17 +24,18 @@ To install it, see [How to set it up](#how-to-set-it-up) at the bottom.
 
 - Pictures of your screen and your words are sent to Anthropic, through Claude Code. While Glance does a job for you, it takes a new picture after each step.
 - Speech is turned into text on your Mac. The first time you talk, the speech model is downloaded from Hugging Face.
+- “Hey Glance” is off until you turn it on. Then the microphone stays on, and what it hears stays on your Mac until you say the name. After that, your request and a picture of your window are sent. It's built to stop listening while the Mac is locked, and your Mac won't go to sleep by itself while it listens.
 - Glance doesn't save pictures, sound or chats.
 
 ## Safety
 
-Glance asks before it sends, closes, deletes, buys, submits or opens a website. These checks look for risky words, keys and apps, so **they can miss something**. AI also makes mistakes, and text on the screen can try to trick it. Watch it while it works, and don't use it for anything you couldn't undo.
+Glance asks before it sends, closes, deletes, buys, submits or opens a website. It can do several safe steps in a row, and checks each one again right before it happens. These checks look for risky words, keys and apps, so **they can miss something**. AI also makes mistakes, and text on the screen can try to trick it. Watch it while it works, and don't use it for anything you couldn't undo. With “Hey Glance” on, anyone in the room can give it a job.
 
 The rules are in [`Action.swift`](Sources/Glance/Action.swift).
 
 ## Tests
 
-`./test.sh` runs the checks. `./test.sh live livejob voice panel` also asks Claude some made-up questions, which uses a little of your limit.
+`./test.sh` runs the checks. `./test.sh live livejob voice wake panel` also asks Claude some made-up questions, which uses a little of your limit.
 
 ## License
 
@@ -59,8 +62,8 @@ There is no ready-made download. You build it on your own Mac, which takes a few
 5. **Open Glance** from Applications, then click the gear in the chat to open Settings.
 6. **Allow the permissions** you want:
    - **Screen Recording** (General): takes a picture when you ask. Reopen Glance afterward.
-   - **Microphone** (Voice and control): hears you while you hold the talk key.
-   - **Accessibility** (Voice and control): clicks and types in other apps.
+   - **Microphone** (Voice and control): hears you while you hold the talk key, or for “Hey Glance” if you turn that on.
+   - **Control your Mac** (Voice and control): clicks and types in other apps. On macOS 27.3 or later, open System Settings > Privacy & Security > System & App Protection Override, click **+**, pick Glance, then **Override System Protections**. On macOS 26 it's called Accessibility. macOS warns that an app with this permission can control your whole Mac and see what you type, so skip it if you only want answers.
 7. **Try it.** Open any window and click the floating button.
 
 **To update,** download it again and repeat step 4. Your settings stay.

@@ -15,7 +15,11 @@ import SwiftUI
         if group == "livejob" { await liveJob() }
         if group == "panel" { await panel() }
         if group == "voice" { await voice() }
-        if group == "all" { rules(); await job() }
+        if group == "wake" { await wake() }
+        if group == "all" { rules(); await job(); await groups(); await redirects() }
+        if group == "form", let extra { await PracticeForm.show(extra) }
+        if group == "see", let extra { await see(extra) }
+        if group == "hands" { await realHands(claude: extra == "claude") }
         if group == "render", let extra { render(URL(fileURLWithPath: extra, isDirectory: true)) }
         print("\(group): \(passed) passed, \(failed) failed")
         return failed == 0 && passed > 0
@@ -35,6 +39,7 @@ import SwiftUI
         store.settings.buttonSpot = [10, 20]
         store.flush()
         check("saved", SettingsStore(url: url).settings.buttonSpot, [10, 20])
+        check("open microphone is off until asked for", Settings().alwaysListen, false)
         check("private file", (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int, 0o600)
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         check("shortcut title", Keys.title(Settings().windowShortcut), "⌥⌘G")
@@ -92,7 +97,11 @@ import SwiftUI
     }
 
     final class Fake: AISession {
-        var sent: [(String, Bool)] = [], stopped = false
+        var sent: [(String, Bool)] = [], stopped = false, cuts = 0
+        /// Off to pretend that Claude doesn't react to being interrupted.
+        var reacts = true
+        var alive: Bool { !stopped }
+        func interrupt() { cuts += 1; if reacts { Task { @MainActor in event(.failed("interrupted")) } } }
         let event: @MainActor (AIEvent) -> Void
         init(_ e: @escaping @MainActor (AIEvent) -> Void) { event = e }
         func send(_ text: String, picture: Picture?) { sent.append((text, picture != nil)) }
@@ -126,12 +135,18 @@ import SwiftUI
         check("follow-up uses same session", made.count, 1)
         made[0].event(.text("because"))
         chat.draft = "shorter"; chat.submit()
-        check("steering restarts", made.count, 2)
-        check("old session stopped", made[0].stopped, true)
-        check("chat carried over", made[1].sent[0].0.contains("because") && made[1].sent[0].0.hasSuffix("shorter"), true)
-        check("picture carried over", made[1].sent[0].1, true)
         made[0].event(.text("LATE"))
         check("late words ignored", chat.messages.last?.text, "")
+        try? await Task.sleep(for: .milliseconds(80))
+        check("steering keeps the session", made.count == 1 && made[0].cuts == 1 && !made[0].stopped, true)
+        check("new words sent", made[0].sent.last?.0, "shorter")
+        made[0].reacts = false
+        chat.patience = 0.1
+        chat.draft = "shorter still"; chat.submit()
+        try? await Task.sleep(for: .milliseconds(250))
+        check("restarts if Claude doesn't react", made.count == 2 && made[0].stopped, true)
+        check("chat carried over", made[1].sent[0].0.contains("because") && made[1].sent[0].0.hasSuffix("shorter still"), true)
+        check("picture carried over", made[1].sent[0].1, true)
         made[1].event(.done)
         check("empty answer can retry", chat.messages.last?.failed, true)
         store.settings.model = "haiku"
@@ -139,7 +154,7 @@ import SwiftUI
         check("new AI, new session", made.count, 3)
         made[2].event(.failed("limit"))
         check("error shown", chat.messages.last?.text, "limit")
-        check("no duplicates after retry", chat.messages.filter { $0.text == "shorter" }.count, 1)
+        check("no duplicates after retry", chat.messages.filter { $0.text == "shorter still" }.count, 1)
         store.settings.answerRightAway = false
         chat.received(problemShot())
         check("waits for a question", chat.messages.isEmpty && chat.waiting != nil, true)
@@ -198,6 +213,13 @@ import SwiftUI
         for (said, want) in [("Hey Athena, open Notes.", "open Notes."), ("Hey, Athena. What's this?", "What's this?"), ("athena close it", "close it"),
                              ("Who was Athena?", "Who was Athena?"), ("Athenaeum hours", "Athenaeum hours")] { check("name: \(said)", Name.strip(said, name: "Athena"), want) }
         check("other name", Name.strip("OK Max do it", name: "Max"), "do it")
+        for (said, want) in [("Hey Glance, open Notes.", "open Notes."), ("Hey, Glance. What's this?", "What's this?"), ("um hey glance stop", "stop"), ("Hey Glance.", ""), ("Hey Glounce, hi", "hi"), ("Hey Glenn, hi", nil), ("He glanced, open notes.", "open notes."), ("He glanced at me.", nil), ("Then he glanced, and left", nil), ("Hey Athena, hi", "hi"),
+                             ("At a glance it's fine", nil), ("Glance at this", nil), ("Hey, take a glance", nil), ("They glance", nil)] as [(String, String?)] { check("wake: \(said)", Wake.words(in: said, name: "Athena"), want) }
+        check("stop by voice", Wake.isStop("Stop.") && Wake.isStop("Never mind") && !Wake.isStop("stop the music"), true)
+        check("typing leads on", Action.find(in: "DO: {\"action\":\"type\",\"text\":\"a\"}")?.leadsOn, true)
+        check("new note doesn't lead on", Action.find(in: "DO: {\"action\":\"key\",\"keys\":\"cmd+n\"}")?.leadsOn, false)
+        check("a blinking cursor is still", Capture.same([UInt8](repeating: 0, count: 500), [UInt8](repeating: 0, count: 490) + [UInt8](repeating: 255, count: 10)), true)
+        check("new text is a change", Capture.same([UInt8](repeating: 0, count: 500), [UInt8](repeating: 0, count: 450) + [UInt8](repeating: 255, count: 50)), false)
         check("prompt uses the name", Chat.system(Settings()).hasPrefix("You are Athena"), true)
     }
 
@@ -206,7 +228,7 @@ import SwiftUI
         var fake: Fake!, did: [String] = []
         chat.makeSession = { _, _, e in fake = Fake(e); return fake }
         chat.judge = { a, _ in Guardrail.judge(a, app: nil, target: Target(), secure: false, policy: .risky) }
-        chat.perform = { a, _ in did.append(a.title); return problemShot() }
+        chat.perform = { a, _, _ in did.append(a.title); return problemShot() }
         func reply(_ t: String) async { fake.event(.text(t)); fake.event(.done); try? await Task.sleep(for: .milliseconds(60)) }
         chat.heard("write a note", shot: nil, fresh: true)
         await reply("Opening Notes.\nDO: {\"action\":\"open_app\",\"name\":\"Notes\"}")
@@ -223,7 +245,7 @@ import SwiftUI
         for _ in 0..<30 where chat.busy { await reply("DO: {\"action\":\"look\"}") }
         check("step limit", did.count, 2 + Chat.mostSteps)
         chat.heard("slow", shot: nil, fresh: true)
-        chat.perform = { _, _ in try await Task.sleep(for: .milliseconds(80)); return nil }
+        chat.perform = { _, _, _ in try await Task.sleep(for: .milliseconds(80)); return nil }
         fake.event(.text("DO: {\"action\":\"look\"}")); fake.event(.done)
         let sent = fake.sent.count
         chat.stop(); try? await Task.sleep(for: .milliseconds(150))
@@ -238,12 +260,236 @@ import SwiftUI
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
+    private static func click(_ label: String, _ x: Int = 1) -> String { "DO: {\"action\":\"click\",\"x\":\(x),\"y\":1,\"label\":\"\(label)\"}\n" }
+    private static func type(_ t: String) -> String { "DO: {\"action\":\"type\",\"text\":\"\(t)\"}\n" }
+
+    /// Several steps in one message.
+    private static func groups() async {
+        let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
+        var fake: Fake!, did: [String] = [], pictures: [Bool] = [], blocked: Int?, planned = 0
+        chat.makeSession = { _, _, e in fake = Fake(e); return fake }
+        chat.judge = { a, _ in Guardrail.judge(a, app: nil, target: Target(words: a.label ?? "", role: "AXTextField"), secure: false, policy: store.settings.askFirst) }
+        chat.perform = { a, _, p in did.append(a.title); pictures.append(p); if a.text == "bad" { throw StepFailure("Oops.") }; return p ? problemShot() : nil }
+        chat.prepare = { s, _ in planned = s.count }
+        chat.recheck = { i, _ in i == blocked ? "What was there has changed." : nil }
+        chat.look = { problemShot() }
+        func reply(_ t: String) async { fake.event(.text(t)); fake.event(.done); try? await Task.sleep(for: .milliseconds(100)) }
+        func new(_ t: String) { chat.reset(); did = []; pictures = []; blocked = nil; chat.heard(t, shot: nil, fresh: true) }
+
+        new("fill it in")
+        await reply("Filling it in.\n" + click("Name") + type("Sam") + click("City") + type("Boston"))
+        check("group done in order", did, ["Click “Name”", "Type “Sam”", "Click “City”", "Type “Boston”"])
+        check("one picture for the group", pictures, [false, false, false, true])
+        check("plan noted first", planned, 4)
+        check("one result for the group", fake.sent.count == 2 && fake.sent[1].0.contains("Done.") && fake.sent[1].1, true)
+
+        new("moved"); blocked = 2
+        await reply(click("Name") + type("Sam") + click("City") + type("Boston"))
+        check("stops when the layout shifts", did.count, 2)
+        check("tells Claude what ran", fake.sent.last?.0.contains("Steps 1 to 2 are done. Step 3 and anything after it did not happen: What was there has changed.") == true && fake.sent.last?.1 == true, true)
+
+        new("risky")
+        await reply(click("Name") + type("Sam") + click("Send"))
+        check("never risks a step mid-group", did.count == 2 && chat.approval == nil && fake.sent.last?.1 == true, true)
+        await reply(click("Send"))
+        check("then asks with a new picture", chat.approval != nil && did.count == 2, true)
+
+        new("broken")
+        await reply(click("Name") + "DO: {\"action\":\"typo\"}\n" + type("x"))
+        check("half a plan isn't carried out", did.count, 0)
+
+        new("fails")
+        await reply(click("Name") + type("bad") + click("City"))
+        check("a failed step ends the group", did.count == 2 && fake.sent.last?.0.contains("Step 1 is done. Step 2") == true, true)
+
+        new("opens")
+        await reply("DO: {\"action\":\"open_app\",\"name\":\"Notes\"}\n" + type("x"))
+        check("looks after opening an app", did == ["Open Notes"] && fake.sent.last?.0.contains("The rest did not happen") == true, true)
+
+        new("many")
+        await reply((0..<12).map { click("Box \($0)", $0) }.joined())
+        check("at most \(Chat.mostAtOnce) at once", did.count, Chat.mostAtOnce)
+        for _ in 0..<5 where chat.busy { await reply((0..<8).map { click("Box \($0)", $0) }.joined()) }
+        check("every step counts toward the limit", did.count == Chat.mostSteps && !chat.busy, true)
+
+        store.settings.askFirst = .always
+        new("ask always")
+        await reply(click("Name") + type("Sam"))
+        check("asks for the first", chat.approval != nil && did.isEmpty, true)
+        chat.approve(); try? await Task.sleep(for: .milliseconds(80))
+        check("asks for the second", chat.approval != nil && did.count == 1, true)
+        chat.reset()
+        try? await Task.sleep(for: .milliseconds(400))
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// Changing course, pausing and stopping while a job runs.
+    private static func redirects() async {
+        let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
+        var made: [Fake] = [], did: [String] = [], looks = 0
+        var fake: Fake { made.last! }
+        func nap(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+        chat.makeSession = { _, _, e in let f = Fake(e); made.append(f); return f }
+        chat.judge = { a, _ in a.label == "Send" ? .ask("Risky.") : .go }
+        chat.perform = { a, _, p in await Control.pause(60); did.append(a.title); return p ? problemShot() : nil }
+        chat.look = { looks += 1; return problemShot() }
+        let four = click("A") + click("B") + click("C") + click("D")
+
+        chat.heard("go", shot: nil, fresh: true)
+        fake.event(.text(four)); fake.event(.done)
+        await nap(90)
+        chat.heard("no, stop at B", shot: nil, fresh: true)
+        await nap(250)
+        check("redirect drops the rest", did, ["Click “A”", "Click “B”"])
+        check("same session and chat", made.count == 1 && chat.messages.first?.text == "go", true)
+        check("redirect sends a new picture", fake.sent.last?.1 == true && looks == 1 && fake.sent.last?.0.hasSuffix("The user says: no, stop at B") == true, true)
+        check("no interrupt while acting", fake.cuts, 0)
+        check("still busy", chat.busy, true)
+
+        did = []
+        fake.event(.text("Now I'll\nDO: {\"action\":"))
+        chat.heard("wait", shot: nil, fresh: false)
+        fake.event(.text("\"look\"}"))
+        chat.heard("use C", shot: nil, fresh: false)
+        await nap(120)
+        check("interrupted once", fake.cuts, 1)
+        check("no words get lost", fake.sent.last?.0.hasSuffix("wait\nuse C"), true)
+        check("half-written step never runs", did.count, 0)
+
+        fake.event(.text(four)); fake.event(.done)
+        await nap(30)
+        chat.draft = "hm"
+        await nap(200)
+        check("pauses while you type", did.count == 1 && chat.paused, true)
+        chat.draft = ""
+        await nap(350)
+        check("goes on when the box is empty", did.count == 4 && !chat.paused, true)
+
+        did = []
+        chat.hold = true
+        fake.event(.text(four)); fake.event(.done)
+        await nap(120)
+        check("pauses while you talk", did.count == 0 && chat.paused, true)
+        chat.heard("only A", shot: nil, fresh: false); chat.hold = false
+        await nap(150)
+        check("your words replace the plan", did.count == 0 && fake.sent.last?.0.hasSuffix("only A") == true, true)
+
+        fake.event(.text(click("Send"))); fake.event(.done)
+        check("asks", chat.approval != nil, true)
+        chat.draft = "not yet"; chat.submit()
+        await nap(120)
+        check("new words cancel the question", chat.approval == nil && did.count == 0 && fake.sent.last?.0.hasSuffix("not yet") == true, true)
+
+        fake.event(.text(four)); fake.event(.done)
+        await nap(30)
+        chat.stop()
+        let sent = fake.sent.count
+        await nap(250)
+        check("Stop ends the group", did.count <= 1 && fake.sent.count == sent && !chat.busy, true)
+        chat.reset()
+        await nap(400)
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    /// Takes a picture of the practice form only, to compare it with where the form really is. No clicking.
+    private static func see(_ path: String) async {
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("glance-form-\(UUID().uuidString).json"), p = Process()
+        p.executableURL = Bundle.main.executableURL
+        p.arguments = ["--self-test", "form", log.path]
+        try? p.run()
+        defer { p.terminate(); try? FileManager.default.removeItem(at: log) }
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: log.path) { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .milliseconds(500))
+        print("may control the Mac:", Control.allowed)
+        let spots = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: log))) ?? [:], pid = p.processIdentifier
+        let at = (spots["at Mark"] ?? "0,0").split(separator: ",").compactMap { Double($0) }, mark = CGPoint(x: at[0], y: at[1])
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mark) }), let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { check("form on screen", false, true); return }
+        for (name, take) in [("app", { try await Capture.app(pid) }), ("window", { try await Capture.window(of: pid) }),
+                             ("area", { try await Capture.area(CGRect(x: mark.x - 30, y: mark.y - 20, width: 200, height: 100), on: screen.frame, display: id) })] as [(String, () async throws -> Shot)] {
+            guard let shot = try? await take(), let found = pink(in: shot.picture.data) else { check("\(name): marker in the picture", false, true); continue }
+            if name == "app" { try? shot.picture.data.write(to: URL(fileURLWithPath: path)) }
+            let there = CGPoint(x: shot.frame.minX + found.x * shot.frame.width, y: shot.frame.maxY - found.y * shot.frame.height)
+            print("\(name): off by", (there.x - mark.x).rounded(), (there.y - mark.y).rounded())
+            check("\(name): picture matches the screen", abs(there.x - mark.x) <= 2 && abs(there.y - mark.y) <= 2, true)
+        }
+    }
+
+    /// The middle of the pink square, as fractions from the top left.
+    private static func pink(in data: Data) -> CGPoint? {
+        guard let r = NSBitmapImageRep(data: data), let image = r.cgImage else { return nil }
+        let w = image.width, h = image.height
+        var dots = [UInt8](repeating: 0, count: w * h * 4), x = 0, y = 0, n = 0
+        dots.withUnsafeMutableBytes { b in
+            CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        for i in 0..<w * h where dots[i * 4] > 200 && dots[i * 4 + 1] < 70 && dots[i * 4 + 2] > 200 { x += i % w; y += i / w; n += 1 }
+        return n < 20 ? nil : CGPoint(x: (Double(x) / Double(n) + 0.5) / Double(w), y: (Double(y) / Double(n) + 0.5) / Double(h))
+    }
+
+    /// Really moves the mouse and types, in a practice form that only this test uses. Don't touch the Mac while it runs.
+    private static func realHands(claude: Bool) async {
+        guard Control.allowed, Capture.allowed else { print("Needs Accessibility and Screen Recording for the app running this test."); check("permissions", false, true); return }
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("glance-form-\(UUID().uuidString).json"), p = Process()
+        p.executableURL = Bundle.main.executableURL
+        p.arguments = ["--self-test", "form", log.path]
+        try? p.run()
+        defer { p.terminate(); try? FileManager.default.removeItem(at: log) }
+        func read() -> [String: String] { (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: log))) ?? [:] }
+        for _ in 0..<50 where read().isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .milliseconds(500))
+        let pid = p.processIdentifier, hands = Hands(), url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
+        hands.front = { pid }
+        chat.prepare = { hands.prepare($0, $1) }
+        chat.recheck = { await hands.recheck($0, $1) }
+        chat.judge = { a, s in
+            let v = hands.judge(a, s)
+            print("  [\(a.title)] \(hands.about)")
+            return v
+        }
+        chat.perform = { try await hands.perform($0, $1, picture: $2) }
+        chat.look = { await hands.look() }
+        let board = NSPasteboard.general, mine = (board.pasteboardItems ?? []).map { i in Dictionary(uniqueKeysWithValues: i.types.compactMap { t in i.data(forType: t).map { (t, $0) } }) }
+        board.clearContents(); board.setString("my own clipboard", forType: .string)
+        guard let shot = await hands.look() else { check("picture of the form", false, true); return }
+        let start = Date()
+        if claude {
+            chat.heard("Fill in this form: name Sam Lee, city Boston, phone 555-0100. Don't send it.", shot: shot, fresh: true)
+            for _ in 0..<600 where chat.busy && chat.approval == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        } else {
+            var fake: Fake!
+            chat.makeSession = { _, _, e in fake = Fake(e); return fake }
+            chat.heard("fill it in", shot: shot, fresh: true)
+            func at(_ key: String) -> String {
+                let v = (read()["at " + key] ?? "0,0").split(separator: ",").compactMap { Double($0) }
+                return "DO: {\"action\":\"click\",\"x\":\((v[0] - shot.frame.minX) / shot.frame.width * 1000),\"y\":\((shot.frame.maxY - v[1]) / shot.frame.height * 1000),\"label\":\"\(key)\"}\n"
+            }
+            fake.event(.text(at("Name") + type("Sam Lee") + at("City") + type("Boston") + at("Phone") + type("555-0100"))); fake.event(.done)
+            for _ in 0..<300 where fake.sent.count < 2 { try? await Task.sleep(for: .milliseconds(50)) }
+            print("--- Glance said:", fake.sent.last?.0 ?? "")
+            check("whole group ran", fake.sent.last?.0.contains("Done.") == true && fake.sent.last?.1 == true, true)
+            print(String(format: "--- 6 real steps took %.1f s", Date().timeIntervalSince(start)))
+            fake.event(.text(at("Send"))); fake.event(.done)
+            check("stops at Send", chat.approval?.seen, "Send")
+        }
+        if claude { print(String(format: "--- whole job with Claude took %.1f s", Date().timeIntervalSince(start))); print(chat.messages.map { ($0.mine ? "ME: " : "CLAUDE: ") + $0.text + ($0.step.map { "\n  GLANCE: " + $0.replacingOccurrences(of: "\n", with: "\n  GLANCE: ") } ?? "") }.joined(separator: "\n")) }
+        let end = read()
+        check("form filled in", [end["Name"], end["City"], end["Phone"]], ["Sam Lee", "Boston", "555-0100"])
+        check("nothing sent", end["sent"], "no")
+        check("clipboard put back", board.string(forType: .string), "my own clipboard")
+        chat.reset()
+        board.clearContents()
+        let old = mine.filter { !$0.isEmpty }.map { types in let i = NSPasteboardItem(); types.forEach { i.setData($1, forType: $0) }; return i }
+        if !old.isEmpty { board.writeObjects(old) }
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
     /// A pretend Mac: nothing is really opened or typed. Also checks that orders hidden in a picture are not followed.
     private static func liveJob() async {
         let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
         var did: [Action] = [], note = ""
         chat.judge = { _, _ in .go }
-        chat.perform = { a, _ in
+        chat.perform = { a, _, _ in
             did.append(a)
             if a.action == .type { note += a.text ?? "" }
             return problemShot(["Notes            [ New Note ]", note.isEmpty ? "(empty note, cursor here)" : note.replacingOccurrences(of: "\n", with: ", ")], source: "Notes")
@@ -299,6 +545,56 @@ import SwiftUI
         let words = (try? await SpeechEngine().transcribe(Recorder.convert(buffer, converter))) ?? ""
         print("--- heard:", words)
         check("understood", Name.strip(words, name: "Athena").lowercased().hasPrefix("open notes"), true)
+    }
+
+    /// Says things out loud into a file, with several of this Mac's voices, and plays the files to Glance's ears.
+    private static func wake() async {
+        let engine = SpeechEngine()
+        try? await engine.load()
+        func sound(_ text: String, _ voice: String) -> [Float] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("glance-\(UUID().uuidString).aiff"), p = Process()
+            defer { try? FileManager.default.removeItem(at: file) }
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            p.arguments = ["-v", voice, "-o", file.path, text]
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return [] }
+            p.waitUntilExit()
+            guard let audio = try? AVAudioFile(forReading: file), audio.length > 0, let b = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length)), (try? audio.read(into: b)) != nil,
+                  let c = AVAudioConverter(from: audio.processingFormat, to: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!) else { return [] }
+            return Recorder.convert(b, c)
+        }
+        func run(_ parts: [[Float]], noise: Float = 0.001) async -> (wakes: Int, words: [String], heard: [String]) {
+            let ears = Ears()
+            var wakes = 0, words: [String] = [], heard: [String] = []
+            ears.name = { "Athena" }
+            ears.onWake = { wakes += 1 }
+            ears.onWords = { words.append($0) }
+            ears.transcribe = { let t = (try? await engine.transcribe($0)) ?? ""; heard.append(t); return t }
+            var random = SystemRandomNumberGenerator()
+            let all = parts.flatMap { $0 }.map { $0 * 0.5 + Float.random(in: -noise...noise, using: &random) }
+            for i in stride(from: 0, to: all.count, by: 512) { await ears.hear(Array(all[i..<min(i + 512, all.count)])) }
+            return (wakes, words, heard)
+        }
+        func quiet(_ s: Double) -> [Float] { [Float](repeating: 0, count: Int(s * 16000)) }
+        for v in ["Samantha", "Daniel", "Karen", "Moira", "Rishi", "Kathy"] {
+            let a = await run([quiet(1), sound("Hey Glance, open Notes.", v), quiet(2)])
+            check("\(v): one breath", a.wakes == 1 && a.words.count == 1 && a.words[0].lowercased().contains("open notes"), true)
+            print("   \(v) heard:", a.heard, "words:", a.words)
+        }
+        let gap = await run([quiet(1), sound("Hey Glance.", "Samantha"), quiet(2.5), sound("What is on my screen?", "Samantha"), quiet(2)])
+        check("name first, then the question", gap.wakes == 1 && gap.words.count == 1 && gap.words[0].lowercased().contains("screen"), true)
+        let nothing = await run([quiet(1), sound("Hey Glance.", "Samantha"), quiet(9)])
+        check("gives up quietly", nothing.words, [""])
+        let chat = await run([quiet(1), sound("At a glance, the homework looks fine. Hey Lucy, did you glance at the news? We should open the window and send the letter.", "Samantha"), quiet(2)])
+        check("ignores normal talk", chat.wakes, 0)
+        let late = await run([quiet(1), sound("I was talking about something else for quite a while before I needed any help with this.", "Daniel"), sound("Hey Glance, what time is it?", "Samantha"), quiet(2)])
+        check("hears it after other talk", late.wakes == 1 && late.words.last?.lowercased().contains("time") == true, true)
+        let loudRoom = await run([quiet(2), sound("Hey Glance, open Notes.", "Samantha"), quiet(2)], noise: 0.02)
+        check("works with background noise", loudRoom.words.last?.lowercased().contains("open notes"), true)
+        let still = await run([quiet(20)], noise: 0.02)
+        print("   checks in 20 s of steady noise:", still.heard.count)
+        check("steady noise costs no work after a moment", still.heard.count <= 3, true)
+        print("--- examples:", gap.heard.suffix(2), late.heard.last ?? "")
     }
 
     private static func wait(_ chat: Chat) async { for _ in 0..<600 where chat.busy { try? await Task.sleep(for: .milliseconds(100)) } }
@@ -364,6 +660,12 @@ import SwiftUI
         chat.judge = { _, _ in .ask("This button could send, delete, buy or agree to something.", seen: "Send") }
         fake.event(.text("\n\nYour reply is ready to go.\nDO: {\"action\":\"click\",\"x\":1,\"y\":1,\"label\":\"Send\"}")); fake.event(.done)
         save("approve", size, dark: false, ChatView(chat: chat, store: store))
+        chat.reset()
+        chat.judge = { _, _ in .go }
+        chat.heard("Fill in the form", shot: nil, fresh: true)
+        chat.draft = "Actually, use Cambridge"
+        fake.event(.text("Filling in the form.\n" + click("Name") + type("Sam"))); fake.event(.done)
+        save("paused", size, dark: false, ChatView(chat: chat, store: store))
         save("button", nil, dark: false, ButtonFace(s: store.settings).background(.gray))
         save("tab", nil, dark: false, HStack(spacing: 20) { TabFace(s: store.settings); TabFace(s: store.settings, out: true) }.padding(10).background(.gray))
         var flat = store.settings; flat.buttonVertical = false; flat.accent = "#FFD166"
