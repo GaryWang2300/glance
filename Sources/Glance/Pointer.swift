@@ -18,7 +18,8 @@ struct Mark: Equatable {
     DRAW: note, x, y, a few words
     The numbers go from 0 to 1000 across and down the latest picture. Fit circles and boxes closely around the thing itself. An arrow's tip touches what it is about, and its start is in an empty spot nearby. \
     Put notes in empty spots, so they don't cover anything the user needs to read. Labels can be left out, and are at most 6 words; notes at most 12. If the order matters, start labels with 1, 2, 3. \
-    Use as few as possible: usually one is enough, and most answers need none. The user sees the drawings instead of these lines, on top of the real window, and they fade by themselves.
+    Use as few as possible: usually one is enough, and most answers need none. The user sees the drawings instead of these lines, on top of the real window, and they fade by themselves. \
+    Always write a few words above them. Draw only in a message without DO lines, once the work is done.
     """
 
     static func all(in text: String) -> [Mark] {
@@ -137,6 +138,7 @@ struct DrawingView: View {
                 }
             }
         }
+        .ignoresSafeArea()      // The panel goes under the menu bar and the notch.
         .onAppear { drawn = true }
     }
 
@@ -165,15 +167,23 @@ struct DrawingView: View {
     private var timer: Task<Void, Never>?
     private var watchers: [Any] = []
     var isShowing: Bool { panel != nil }
+    /// Where the drawings are on the screen, so other windows can keep out of the way.
+    private(set) var covered: [CGRect] = []
 
     /// `place` gives the picture's place right now, or nil once its window is gone. The drawings follow it.
-    func draw(_ marks: [Mark], color: NSColor, seconds: Double, place: @escaping () -> CGRect?) {
+    /// `size` is how big it was in the picture. After a change of size, things aren't where they were, so nothing is drawn and it returns false.
+    @discardableResult func draw(_ marks: [Mark], color: NSColor, seconds: Double, size: CGSize? = nil, place: @escaping () -> CGRect?) -> Bool {
         clear()
-        guard !marks.isEmpty, var frame = place(), frame.width > 0, let screen = Self.screen(for: frame) else { return }
+        guard !marks.isEmpty, var frame = place(), frame.width > 0, let screen = Self.screen(for: frame) else { return false }
+        if let size, abs(size.width - frame.width) > 1 || abs(size.height - frame.height) > 1 { return false }
         let p = make(screen.frame)
         func fill(_ animated: Bool) {
             let area = p.frame, local = CGRect(x: frame.minX - area.minX, y: area.maxY - frame.maxY, width: frame.width, height: frame.height)
-            p.contentView = NSHostingView(rootView: DrawingView(marks: Placed.all(marks, frame: local, size: area.size), color: color, animated: animated).frame(width: area.width, height: area.height))
+            let placed = Placed.all(marks, frame: local, size: area.size)
+            covered = placed.flatMap { m in
+                [m.shape, m.tag, m.kind == .arrow ? CGRect(x: min(m.tail.x, m.tip.x), y: min(m.tail.y, m.tip.y), width: abs(m.tip.x - m.tail.x), height: abs(m.tip.y - m.tail.y)).insetBy(dx: -10, dy: -10) : .zero]
+            }.filter { $0.width > 0 }.map { CGRect(x: area.minX + $0.minX, y: area.maxY - $0.maxY, width: $0.width, height: $0.height) }
+            p.contentView = NSHostingView(rootView: DrawingView(marks: placed, color: color, animated: animated).frame(width: area.width, height: area.height))
         }
         fill(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         p.orderFrontRegardless()
@@ -195,6 +205,7 @@ struct DrawingView: View {
             }
             self?.clear()
         }
+        return true
     }
 
     /// A plain outline, such as the flash around what was just looked at.
@@ -206,6 +217,7 @@ struct DrawingView: View {
         timer?.cancel(); timer = nil
         watchers.forEach(NSEvent.removeMonitor); watchers = []
         panel?.orderOut(nil); panel = nil
+        covered = []
     }
 
     static func screen(for r: CGRect) -> NSScreen? {

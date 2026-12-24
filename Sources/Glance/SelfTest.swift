@@ -10,11 +10,12 @@ import SwiftUI
     }
 
     static func run(_ group: String, _ extra: String?) async -> Bool {
-        if group == "all" { settings(); parsing(); geometry(); capture(); await conversation() }
+        if group == "all" { settings(); parsing(); geometry(); capture(); await conversation(); await drawnOnNewest() }
         if group == "live" { await live() }
         if group == "livejob" { await liveJob() }
         if group == "panel" { await panel() }
         if group == "drawing" { await drawing() }
+        if group == "drawplace", let extra { await drawPlace(extra) }
         if group == "livedraw", let extra { await liveDraw(URL(fileURLWithPath: extra, isDirectory: true)) }
         if group == "bar" { await topBar() }
         if group == "voice" { await voice() }
@@ -137,6 +138,25 @@ import SwiftUI
         return Shot(picture: Capture.encode(image.cgImage(forProposedRect: nil, context: nil, hints: nil)!)!, image: image, source: source)
     }
 
+    /// After steps, drawings belong on the newest picture, also when drawn again later.
+    private static func drawnOnNewest() async {
+        let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
+        var fake: Fake!, on: [String] = []
+        store.settings.canControl = true
+        chat.makeSession = { _, _, e in fake = Fake(e); return fake }
+        chat.judge = { _, _ in .go }
+        chat.perform = { _, _, _ in problemShot(["B"], source: "B") }
+        chat.onDraw = { s, _ in on.append(s.source) }
+        chat.heard("look and circle it", shot: problemShot(["A"], source: "A"), fresh: true)
+        fake.event(.text("Looking.\nDO: {\"action\":\"look\"}")); fake.event(.done)
+        for _ in 0..<100 where fake.sent.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        fake.event(.text("Here.\nDRAW: circle, 1, 2, 30, 40")); fake.event(.done)
+        check("drawn on the newest picture", on, ["B"])
+        check("drawn again on the same one", chat.messages.last?.drawnOn?.source, "B")
+        chat.reset()
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
     private static func conversation() async {
         let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store)
         var made: [Fake] = [], points = 0
@@ -187,6 +207,8 @@ import SwiftUI
         check("pulls out on the left", Place.pulled(.left, size: big, y: 0.5, area: area), CGRect(x: 12, y: 130, width: 400, height: 540))
         check("pulls out on the right", Place.pulled(.right, size: big, y: 1, area: area), CGRect(x: 588, y: 248, width: 400, height: 540))
         check("bar at the top middle", TopBar.frame(height: 100, in: area), CGRect(x: 280, y: 692, width: 440, height: 100))
+        let atTop = [CGRect(x: 400, y: 700, width: 50, height: 20)], both = atTop + [CGRect(x: 400, y: 40, width: 50, height: 20)]
+        check("bar makes room for drawings", [TopBar.frame(height: 100, in: area, avoid: atTop).minY, TopBar.frame(height: 100, in: area, avoid: both).minY, TopBar.frame(height: 100, in: area, avoid: [CGRect(x: 10, y: 10, width: 5, height: 5)]).minY], [8, 692, 692])
         check("time to read", [TopBar.readingTime("ok") < 9, TopBar.readingTime(String(repeating: "a ", count: 60)) > 25, TopBar.readingTime(String(repeating: "a ", count: 999)) == 60], [true, true, true])
         check("tab on the edge", Place.tab(.right, y: 0.5, area: area, chat: nil), CGRect(x: 980, y: 366, width: 20, height: 68))
         check("tab on the chat", Place.tab(.left, y: 0.5, area: area, chat: CGRect(x: 12, y: 130, width: 400, height: 540)), CGRect(x: 412, y: 366, width: 20, height: 68))
@@ -716,7 +738,59 @@ import SwiftUI
         w.setContentSize(CGSize(width: 500, height: 300))
         await nap(0.5)
         check("gone when the window changes size", h.isShowing, false)
+        check("not drawn if the size changed before", h.draw(marks, color: .systemBlue, seconds: 9, size: CGSize(width: 400, height: 300)) { w.frame }, false)
+        // A drawing right where the bar is
+        let url = temp(), store = SettingsStore(url: url), chat = Chat(store: store), bar = TopBar(chat: chat, store: store, open: {})
+        bar.show(typing: false)
+        await nap(0.4)
+        let was = bar.panel.frame
+        h.draw(Mark.all(in: "DRAW: circle, 300, 300, 700, 700, Here"), color: .systemBlue, seconds: 5) { was }
+        bar.avoid = h.covered
+        check("bar moves out of the way", !h.covered.isEmpty && !h.covered.contains { $0.intersects(bar.panel.frame) }, true)
+        h.clear()
+        bar.avoid = []
+        check("bar goes back", bar.panel.frame, was)
+        bar.hide()
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         w.orderOut(nil)
+    }
+
+    /// Draws around the pink square of the practice form and looks at the real screen's pixels. Only the form's part of the screen is looked at.
+    private static func drawPlace(_ path: String) async {
+        guard Capture.allowed else { check("permission to see the screen", false, true); return }
+        NSApp.setActivationPolicy(.accessory)
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("glance-form-\(UUID().uuidString).json"), p = Process()
+        p.executableURL = Bundle.main.executableURL
+        p.arguments = ["--self-test", "form", log.path]
+        try? p.run()
+        defer { p.terminate(); try? FileManager.default.removeItem(at: log) }
+        func read() -> [String: String] { (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: log))) ?? [:] }
+        for _ in 0..<50 where read().isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+        let c = (read()["at Mark"] ?? "").split(separator: ",").compactMap { Double($0) }
+        guard c.count == 2, let main = NSScreen.screens.first?.frame else { check("form on screen", false, true); return }
+        let h = Highlighter(), square = CGRect(x: c[0] - 12, y: c[1] - 12, width: 24, height: 24), color = NSColor(hex: Settings().accent)
+        h.draw([Mark(kind: .box, from: .zero, to: CGPoint(x: 1, y: 1), label: "Here")], color: color, seconds: 20) { square }
+        try? await Task.sleep(for: .seconds(1.2))
+        let area = square.insetBy(dx: -30, dy: -30), take = Process()
+        take.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        take.arguments = ["-x", "-R", "\(area.minX),\(main.height - area.maxY),\(area.width),\(area.height)", path]
+        try? take.run()
+        take.waitUntilExit()
+        h.clear()
+        guard let image = (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap(NSBitmapImageRep.init(data:))?.cgImage, let want = color.usingColorSpace(.sRGB) else { check("picture of the screen", false, true); return }
+        let w = image.width, tall = image.height, scale = Double(w) / area.width
+        var dots = [UInt8](repeating: 0, count: w * tall * 4)
+        dots.withUnsafeMutableBytes { b in
+            CGContext(data: b.baseAddress, width: w, height: tall, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: tall))
+        }
+        func like(_ x: Double, _ y: Double) -> Bool {
+            let i = (Int(y * scale) * w + Int(x * scale)) * 4, v = [want.redComponent, want.greenComponent, want.blueComponent]
+            return dots.indices.contains(i + 2) && (0..<3).allSatisfy { abs(Double(dots[i + $0]) - v[$0] * 255) < 30 }
+        }
+        // The square is 30 to 54 points in, and the line runs 5 points outside it.
+        let found = [(25.0, 42.0), (59.0, 42.0), (42.0, 25.0), (42.0, 59.0)].map { like($0.0, $0.1) }
+        check("the line is exactly 5 points outside on all sides", found, [true, true, true, true])
+        check("nothing drawn on the square itself", like(42, 42), false)
     }
 
     /// Asks Claude to draw on made-up pictures, and saves how it would look. Uses a little of the plan.

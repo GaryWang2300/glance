@@ -42,8 +42,8 @@ import SwiftUI
         item.menu = menu
         makePanel()
         bar = TopBar(chat: chat, store: store, open: { [weak self] in self?.showChat() })
-        chat.onDraw = { [weak self] in self?.draw($0, $1) }
-        chat.$busy.removeDuplicates().sink { [weak self] in if $0 { self?.highlighter.clear() } }.store(in: &bag)
+        chat.onDraw = { [weak self] in _ = self?.draw($0, $1) }
+        chat.$busy.removeDuplicates().sink { [weak self] in if $0 { self?.highlighter.clear(); self?.bar.avoid = [] } }.store(in: &bag)
         hands.front = { [weak self] in self?.lastApp }
         hands.letGo = { [weak self] in for p in [self?.panel, self?.bar.panel] { if let p, p.isKeyWindow { p.orderOut(nil); p.orderFrontRegardless() } } }
         hands.clicksThrough = { [weak self] on in
@@ -137,16 +137,18 @@ import SwiftUI
         }
     }
 
-    private func draw(_ shot: Shot, _ marks: [Mark]) {
+    @discardableResult private func draw(_ shot: Shot, _ marks: [Mark]) -> Bool {
         // Windows move, so keep asking where this one is.
-        highlighter.draw(marks, color: NSColor(hex: store.settings.accent), seconds: 12 + 5 * Double(marks.count)) { shot.window.map { Capture.frame(of: $0) } ?? shot.frame }
+        let drawn = highlighter.draw(marks, color: NSColor(hex: store.settings.accent), seconds: 12 + 5 * Double(marks.count), size: shot.frame.size) { shot.window.map { Capture.frame(of: $0) } ?? shot.frame }
+        bar.avoid = highlighter.covered
+        return drawn
     }
 
     /// While Glance works in another app, Esc twice there stops it too. Its own key presses don't count.
     private func watchEsc() {
         if let escMonitor { NSEvent.removeMonitor(escMonitor) }
         escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == 53, chat.busy, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Control.tag else { return }
+            guard let self, e.keyCode == 53, chat.busy || highlighter.isShowing, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Control.tag else { return }
             escape(e, closes: false)
         }
     }
@@ -266,7 +268,7 @@ import SwiftUI
             window: { [weak self] in self?.lookAtWindow() }, area: { [weak self] in self?.lookAtArea() }, settings: { [weak self] in self?.openSettings() },
             close: { [weak self] in self?.hideChat(); self?.highlighter.clear() },
             allow: { CGRequestScreenCaptureAccess(); Self.openPrivacy() }, relaunch: Self.relaunch,
-            draw: { [weak self] in self?.draw($0, $1) })
+            draw: { [weak self] in if self?.draw($0, $1) == false { self?.chat.notice = "That window was closed or changed size, so I can't draw on it. Ask me again." } })
         let host = NSHostingView(rootView: ChatView(chat: chat, store: store, actions: actions))
         host.sizingOptions = []
         panel.contentView = host

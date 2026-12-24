@@ -118,7 +118,7 @@ struct ChatView: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(shown, forType: .string)
                         }
-                        if let shot = shot(before: m), !Mark.all(in: m.text).isEmpty { icon("scribble", "Draw it again") { actions.draw(shot, Mark.all(in: m.text)) } }
+                        if let shot = m.drawnOn { icon("scribble", "Draw it again") { actions.draw(shot, Mark.all(in: m.text)) } }
                     }.padding(.leading, -7)
                 }
             }
@@ -138,11 +138,6 @@ struct ChatView: View {
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: inner, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: inner, style: .continuous).strokeBorder(accent.opacity(0.5)))
-    }
-
-    private func shot(before m: ChatMessage) -> Shot? {
-        guard let i = chat.messages.firstIndex(where: { $0.id == m.id }) else { return nil }
-        return chat.messages[..<i].last { $0.shot != nil }?.shot
     }
 
     private var empty: some View { status(s.buttonIcon, "What are you stuck on?", s.alwaysListen ? "Say “Hey Glance” and ask, or type it." : s.talkShortcut.enabled ? "Type it, or hold \(Keys.title(s.talkShortcut)) and say it." : "Type it, or look at a window.") }

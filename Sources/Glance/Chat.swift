@@ -9,6 +9,8 @@ struct ChatMessage: Identifiable {
     var failed = false
     /// What Glance did after this message, such as "Open Notes".
     var step: String?
+    /// The picture its drawings were measured on.
+    var drawnOn: Shot?
 }
 
 struct Approval {
@@ -222,7 +224,7 @@ struct Approval {
             if store.settings.canControl, Action.line(in: messages[last].text) != nil { begin(Action.all(in: messages[last].text)); return }
             busy = false
             paused = false
-            if store.settings.pointAtScreen, let shot = latest { let marks = Mark.all(in: messages[last].text); if !marks.isEmpty { onDraw(shot, marks) } }
+            if store.settings.pointAtScreen, let shot = latest { let marks = Mark.all(in: messages[last].text); if !marks.isEmpty { messages[last].drawnOn = shot; onDraw(shot, marks) } }
             if messages[last].text.isEmpty { messages[last].text = "Claude sent back an empty answer. Try again."; messages[last].failed = true }
         case .failed(let why):
             halt()

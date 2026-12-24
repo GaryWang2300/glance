@@ -122,6 +122,8 @@ struct BarView: View {
     private let chat: Chat
     private var height: CGFloat = 90, hovering = false, leaving: Task<Void, Never>?
     var isVisible: Bool { panel.isVisible }
+    /// Places it must not cover, such as drawings. It goes to the bottom of the screen if one of them is in its way.
+    var avoid: [CGRect] = [] { didSet { if avoid != oldValue { place() } } }
     /// For tests: keeps the bar around this spot instead.
     var fixed: CGPoint?
 
@@ -140,11 +142,16 @@ struct BarView: View {
         panel.contentView = host
     }
 
-    static func frame(height: CGFloat, in area: CGRect) -> CGRect { CGRect(x: (area.midX - BarView.width / 2).rounded(), y: area.maxY - 8 - height, width: BarView.width, height: height) }
+    static func frame(height: CGFloat, in area: CGRect, avoid: [CGRect] = []) -> CGRect {
+        let top = CGRect(x: (area.midX - BarView.width / 2).rounded(), y: area.maxY - 8 - height, width: BarView.width, height: height)
+        let bottom = CGRect(x: top.minX, y: area.minY + 8, width: top.width, height: height)
+        func blocked(_ r: CGRect) -> Bool { avoid.contains { $0.intersects(r.insetBy(dx: -6, dy: -6)) } }
+        return blocked(top) && !blocked(bottom) ? bottom : top
+    }
 
     private func place() {
         guard let area = (panel.isVisible ? panel.screen : nil)?.visibleFrame ?? (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame else { return }
-        panel.setFrame(fixed.map { CGRect(x: $0.x - BarView.width / 2, y: $0.y - height / 2, width: BarView.width, height: height) } ?? Self.frame(height: height, in: area), display: true)
+        panel.setFrame(fixed.map { CGRect(x: $0.x - BarView.width / 2, y: $0.y - height / 2, width: BarView.width, height: height) } ?? Self.frame(height: height, in: area, avoid: avoid), display: true)
         panel.invalidateShadow()
     }
 
