@@ -130,7 +130,7 @@ def listen(parts, texts, behind=False):
 
 def test_ears():
     assert listen([(0, 5)], []) == []  # silence costs nothing
-    assert listen([(0, 1), (1, 1), (0, 2)], ["Nice weather."]) == ["check"]
+    assert listen([(0, 1), (1, 0.7), (0, 2)], ["Nice weather."]) == ["check"]
     assert listen([(0, 1), (1, 1.2), (0, 2)], ["Hey Glance, help", "Hey Glance, help me."]) == ["check", "wake", "check", ("words", "help me.")]
     # The name first, then a pause, then the question
     assert listen([(0, 1), (1, 0.6), (0, 2.5), (1, 1), (0, 2)], ["Hey Glance.", "Hey Glance. What is this?"]) == ["check", "wake", "check", ("words", "What is this?")]

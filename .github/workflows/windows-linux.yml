@@ -28,6 +28,7 @@ jobs:
       - name: Logic
         run: .venv\Scripts\python -m pytest -q
       - name: The real app
+        if: always()
         run: .venv\Scripts\python tests\e2e.py shots
       - name: The real Claude Code, signed out
         if: always()
@@ -61,6 +62,7 @@ jobs:
       - name: Logic
         run: .venv/bin/python -m pytest -q
       - name: The real app
+        if: always()
         run: |
           Xvfb :9 -screen 0 1280x900x24 & sleep 2
           openbox & sleep 1
